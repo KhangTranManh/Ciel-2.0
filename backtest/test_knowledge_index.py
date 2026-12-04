@@ -101,6 +101,40 @@ class KnowledgeIndexTests(unittest.TestCase):
         self.assertGreater(len(block), 60)
         self.assertEqual(format_for_prompt([], 600), "")
 
+    # ---- archived chat (8b) -------------------------------------------------
+    def test_chat_is_redacted_and_keeps_plain_technical_words(self):
+        self.idx.record_chat("Human: khóa là sk-test-1234567890ABCDEFGHIJK | Ai: đã ghi nhận")
+        self.idx.record_chat("Human: token trong OAuth nghĩa là gì | Ai: là chuỗi cấp quyền")
+        texts = " ".join(h.text for h in self.idx.search("khóa token OAuth nghĩa", "chat", min_cosine=-1))
+        self.assertNotIn("sk-test-1234567890ABCDEFGHIJK", texts)
+        self.assertIn("OAuth", texts)
+
+    def test_chat_needs_shared_topic_words_not_just_vector_closeness(self):
+        self.idx.record_chat("Master uống trà xanh buổi chiều")
+        # Only "Master" overlaps and it is a stop term: nothing may be recalled.
+        self.assertEqual(self.idx.search("Bác sĩ dặn Master uống thuốc gì?", "chat", min_cosine=-1), [])
+        hits = self.idx.search("Master uống trà xanh lúc nào?", "chat", min_cosine=-1)
+        self.assertEqual(len(hits), 1)
+
+    def test_old_chat_fact_brings_its_newer_version(self):
+        now = time.time()
+        self.idx.record_chat("API nội bộ chạy cổng 8080", when=now - 30 * 86400)
+        self.idx.record_chat("Đã đổi API nội bộ chạy sang cổng 8000", when=now - 86400)
+        hits = self.idx.search("API nội bộ chạy cổng nào", "chat", top_k=1, min_cosine=-1, now=now)
+        texts = [h.text for h in hits]
+        self.assertTrue(any("8000" in t for t in texts), texts)
+        block = format_for_prompt(hits)
+        self.assertIn("later date wins", block)
+        if len(hits) == 2:  # shown oldest first so the newest reads last
+            self.assertLess(block.index("8080"), block.index("8000"))
+
+    def test_chat_recall_module_archives_and_recalls_without_raising(self):
+        from core import chat_recall
+        self.assertTrue(chat_recall.archive(["Human: họp review thứ Tư | Ai: đã ghi"],
+                                            index=self.idx, background=False))
+        self.assertIn("review", chat_recall.recall("lịch họp review thứ mấy", index=self.idx))
+        self.assertEqual(chat_recall.recall("anything", index=object()), "")
+
 
 if __name__ == "__main__":
     unittest.main()

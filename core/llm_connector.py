@@ -641,7 +641,8 @@ class CielCore:
     def _archive_to_rag(self, messages: list):
         """Send trimmed messages to long-term RAG memory as user+assistant pairs."""
         from agent_system import config as _cfg
-        if not _cfg.LEGACY_RAG_ENABLED:
+        use_index = bool(getattr(_cfg, "KNOWLEDGE_INDEX_ENABLED", False))
+        if not _cfg.LEGACY_RAG_ENABLED and not use_index:
             return
         pairs = []
         current_pair = []
@@ -654,6 +655,11 @@ class CielCore:
         if current_pair:
             pairs.append(" | ".join(current_pair))
 
+        if use_index:
+            from core import chat_recall
+            chat_recall.archive(pairs)
+        if not _cfg.LEGACY_RAG_ENABLED:
+            return
         for pair_text in pairs:
             saved = rag_manager.embed_and_save(pair_text)
             if saved:

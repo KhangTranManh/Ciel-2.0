@@ -39,6 +39,7 @@ EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 DEFAULT_DB_DIR = Path(__file__).resolve().parent.parent / "ciel_data" / "knowledge_index"
 DOCS_COLLECTION = "ciel_docs_v1"
 ACTIONS_COLLECTION = "ciel_actions_v1"
+CHAT_COLLECTION = "ciel_chat_v1"
 
 # Provisional retrieval parameters (calibrate before trusting).
 MIN_COSINE = 0.38          # raw-cosine floor; smoke set: related 0.42-0.60, unrelated <=0.27
@@ -49,6 +50,30 @@ CHUNK_CHARS = 700
 CHUNK_OVERLAP = 100
 ACTION_MAX_CHARS = 300
 RECALL_BUDGET_TOKENS = 600
+
+# Archived chat (turns trimmed out of the live window). Calibrated on the synthetic
+# Vietnamese set in backtest/fixtures/memory_recall (56 questions, 2026-11-19; recall
+# 78%, false recall 7%, outdated-only 11%):
+# cosine alone cannot separate "never said" from paraphrases (both peak near 0.5), so a
+# hit must also share >= CHAT_MIN_SHARED content terms with the query unless its cosine
+# is very high. An older hit pulls in its newer near-duplicate, so a changed fact is
+# usually shown together with its replacement.
+CHAT_MIN_COSINE = 0.30
+CHAT_STRONG_COSINE = 0.60
+CHAT_MIN_SHARED = 2
+CHAT_NEWER_COSINE = 0.50
+CHAT_MAX_NEWER = 2
+CHAT_MAX_CHARS = 600
+CHAT_FETCH_K = 24
+
+# Function words that say nothing about the topic (Vietnamese syllables + a little English).
+_STOP_TERMS = frozenset(
+    """master ciel là gì của và có không được cho ở đâu nào bao nhiêu thế như vậy hiện bây giờ
+    đang đã sẽ thì mà với về trong khi này kia đó các những một cái người ai sao rồi còn dùng
+    cần lúc ạ nhé hả bị theo từ ra vào lên xuống tại human the an is are was of to for
+    what which who how in on do does""".split()
+)
+_WORD_RE = re.compile(r"\w+")
 
 # After this many days a record is flagged stale. Volatile subjects age fast.
 STALE_DAYS_DEFAULT = 30.0
@@ -156,7 +181,7 @@ class KnowledgeIndex:
         return col
 
     def count(self, kind: str) -> int:
-        return self._collection(DOCS_COLLECTION if kind == "docs" else ACTIONS_COLLECTION).count()
+        return self._collection(_collection_name(kind)).count()
 
     # ---- documents -----------------------------------------------------------
     def sync_document(self, path: Path | str, *, text: str | None = None) -> str:
@@ -245,6 +270,82 @@ class KnowledgeIndex:
         )
         return ident
 
+    # ---- archived chat ---------------------------------------------------------
+    def record_chat(self, text: str, *, when: float | None = None) -> str:
+        """Append one archived exchange (redacted, capped). Returns its id."""
+        body = _redact_keep_lines(text or "")[:CHAT_MAX_CHARS].strip()
+        if not body:
+            raise ValueError("chat text is empty after redaction")
+        stamp = _utc_iso(when)
+        ident = hashlib.sha1(f"{stamp}|{body}".encode("utf-8", "replace")).hexdigest()[:20]
+        self._collection(CHAT_COLLECTION).upsert(
+            ids=[ident], documents=[body], metadatas=[{"recorded_at": stamp, "source": "chat"}]
+        )
+        return ident
+
+    def _search_chat(self, query: str, top_k: int, min_cosine: float, now: float | None) -> list[Hit]:
+        col = self._collection(CHAT_COLLECTION)
+        size = col.count()
+        if size == 0:
+            return []
+        res = col.query(
+            query_texts=[query], n_results=min(CHAT_FETCH_K, size),
+            include=["documents", "distances", "metadatas", "embeddings"],
+        )
+        query_cos = {i: 1.0 - float(d) for i, d in zip(res["ids"][0], res["distances"][0])}
+        q_terms = _content_terms(query)
+        kept: list[tuple[Hit, object]] = []
+        for ident, doc, dist, meta, emb in zip(
+            res["ids"][0], res["documents"][0], res["distances"][0],
+            res["metadatas"][0], res["embeddings"][0],
+        ):
+            cosine = 1.0 - float(dist)
+            if cosine < min_cosine:
+                break  # results come sorted by distance
+            if cosine < CHAT_STRONG_COSINE and len(q_terms & _content_terms(doc)) < CHAT_MIN_SHARED:
+                continue
+            kept.append((_chat_hit(ident, doc, cosine, meta, now), emb))
+            if len(kept) >= top_k:
+                break
+        hits = [h for h, _ in kept]
+        seen = {h.meta["id"] for h in hits}
+        for hit, emb in kept:
+            if len(hits) - len(kept) >= CHAT_MAX_NEWER:
+                break
+            newer = self._newer_version(col, hit, emb, query_cos, min_cosine, seen, now)
+            if newer is not None:
+                hits.append(newer)
+                seen.add(newer.meta["id"])
+        return hits
+
+    def _newer_version(self, col, hit: Hit, emb, query_cos, min_cosine, seen, now) -> Hit | None:
+        """Newest record that is a near-duplicate of ``hit`` and recorded after it.
+
+        Nothing is dropped: the older hit stays, and the caller shows both with dates.
+        """
+        res = col.query(
+            query_embeddings=[list(emb)], n_results=min(6, col.count()),
+            include=["documents", "distances", "metadatas"],
+        )
+        best = None
+        for ident, doc, dist, meta in zip(
+            res["ids"][0], res["documents"][0], res["distances"][0], res["metadatas"][0]
+        ):
+            stamp = str(meta.get("recorded_at", ""))
+            if ident in seen or 1.0 - float(dist) < CHAT_NEWER_COSINE or stamp <= hit.recorded_at:
+                continue
+            # It must still be loosely about the question, not just about the old hit.
+            if query_cos.get(ident, 0.0) < min_cosine - 0.10:
+                continue
+            if best is None or stamp > str(best[2].get("recorded_at", "")):
+                best = (ident, doc, meta)
+        if best is None:
+            return None
+        ident, doc, meta = best
+        newer = _chat_hit(ident, doc, query_cos.get(ident, 0.0), meta, now)
+        newer.meta["newer_version_of"] = hit.meta["id"]
+        return newer
+
     # ---- search ----------------------------------------------------------------
     def search(
         self,
@@ -256,10 +357,14 @@ class KnowledgeIndex:
         margin: float = RELATIVE_MARGIN,
         now: float | None = None,
     ) -> list[Hit]:
-        if kind not in ("docs", "actions"):
-            raise ValueError("kind must be 'docs' or 'actions'")
+        name = _collection_name(kind)
         query = (query or "").strip()
-        col = self._collection(DOCS_COLLECTION if kind == "docs" else ACTIONS_COLLECTION)
+        if kind == "chat":
+            if not query:
+                return []
+            floor = CHAT_MIN_COSINE if min_cosine == MIN_COSINE else min_cosine
+            return self._search_chat(query, max(1, int(top_k)), floor, now)
+        col = self._collection(name)
         size = col.count()
         if not query or size == 0:
             return []
@@ -300,6 +405,35 @@ class KnowledgeIndex:
         return hits[: max(1, int(top_k))]
 
 
+def _collection_name(kind: str) -> str:
+    names = {"docs": DOCS_COLLECTION, "actions": ACTIONS_COLLECTION, "chat": CHAT_COLLECTION}
+    if kind not in names:
+        raise ValueError("kind must be 'docs', 'actions' or 'chat'")
+    return names[kind]
+
+
+def _content_terms(text: str) -> set[str]:
+    """Topic-bearing words plus adjacent-word pairs (Vietnamese meaning lives in pairs)."""
+    import unicodedata
+
+    words = _WORD_RE.findall(unicodedata.normalize("NFC", (text or "").lower()))
+    terms = {w for w in words if w not in _STOP_TERMS and len(w) > 1}
+    terms |= {
+        f"{a} {b}" for a, b in zip(words, words[1:]) if a not in _STOP_TERMS and b not in _STOP_TERMS
+    }
+    return terms
+
+
+def _chat_hit(ident, doc, cosine, meta, now) -> Hit:
+    recorded = str(meta.get("recorded_at", ""))
+    age = _age_days(recorded, now)
+    return Hit(
+        kind="chat", text=doc, cosine=round(float(cosine), 4), recorded_at=recorded,
+        age_days=round(age, 2), stale=age > STALE_DAYS_DEFAULT, source="chat",
+        meta={**dict(meta), "id": ident},
+    )
+
+
 def _redact_keep_lines(text: str) -> str:
     """Redact per line so paragraph structure survives; drop fully-sensitive lines."""
     out = []
@@ -332,7 +466,8 @@ def format_for_prompt(hits: list[Hit], budget_tokens: int = RECALL_BUDGET_TOKENS
 
     if not hits:
         return ""
-    header = "[RECORDED CONTEXT — historical, may be out of date; not current evidence]"
+    header = "[RECORDED CONTEXT — historical, not current evidence; later date wins]"
+    hits = sorted(hits, key=lambda h: h.recorded_at)
     lines = [header]
     used = estimate_tokens(header)
     for h in hits:

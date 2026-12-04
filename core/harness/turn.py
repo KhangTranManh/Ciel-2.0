@@ -200,7 +200,13 @@ def process_turn(self, user_input: str) -> str:
 
     # RAG RECALL: Search long-term memory for relevant past context
     from agent_system import config as _cfg
-    recalled = rag_manager.search_similar(user_input) if _cfg.LEGACY_RAG_ENABLED else ""
+    if _cfg.LEGACY_RAG_ENABLED:
+        recalled = rag_manager.search_similar(user_input)
+    elif _cfg.KNOWLEDGE_INDEX_ENABLED:
+        from core import chat_recall
+        recalled = chat_recall.recall(user_input)
+    else:
+        recalled = ""
     if recalled:
         recalled = self._refine_recalled_context(recalled)
         self._log_thought("RAG", "recalled", recalled[:300])
