@@ -168,6 +168,12 @@ SUITES: list[Suite] = [
         "Docs/actions index: hash sync, subject collapse, staleness, budgeted recall",
     ),
     Suite(
+        "memory_recall",
+        "backtest.test_memory_recall",
+        "unit",
+        "Offline Vietnamese long-term-memory retrieval calibration (cached embeddings only)",
+    ),
+    Suite(
         "action_log",
         "backtest.test_action_log",
         "unit",
