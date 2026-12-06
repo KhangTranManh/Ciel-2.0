@@ -40,6 +40,10 @@ if sys.platform == "win32":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from backtest._log_isolation import _isolate_logs
+
+_isolate_logs()
+
 from core.continuation import ContinuationPolicy, LoopBudget, StepRecord   # noqa: E402
 from core.rag_manager import _normalize_for_selfmatch                     # noqa: E402
 

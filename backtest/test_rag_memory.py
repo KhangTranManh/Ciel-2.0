@@ -18,6 +18,12 @@ from colorama import init, Fore, Style
 # Allow imports from project root
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from backtest._log_isolation import _isolate_logs
+
+_isolate_logs()
+
+from agent_system import config
+
 init(autoreset=True)
 
 
@@ -176,7 +182,7 @@ def main():
 
     # ─── Step 4: Verify thoughts.log ───
     step(4, "Checking thoughts.log for RAG activity...")
-    thoughts_file = Path(__file__).resolve().parent.parent / "ciel_data" / "logs" / "thoughts.log"
+    thoughts_file = config.THOUGHTS_LOG_PATH
     if thoughts_file.exists():
         log_content = thoughts_file.read_text(encoding="utf-8", errors="ignore")
         has_archived = "[RAG]" in log_content and "[ARCHIVED]" in log_content

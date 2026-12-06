@@ -56,6 +56,7 @@ from agent_system.config import (
     ACTIVE_SUBJECT_ENABLED, ACTIVE_SUBJECT_TTL_SECONDS,
     ACTIVE_SUBJECT_MAX_IDLE_TURNS, ACTIVE_SUBJECT_MAX_ENTITIES,
     SESSION_COMPACT_ENABLED, SESSION_COMPACT_REFRESH_TURNS, SESSION_COMPACT_MAX_CHARS,
+    THOUGHTS_LOG_PATH,
 )
 from core.cost import estimate_cost
 
@@ -595,7 +596,7 @@ class CielCore:
                     self.llm_cost_usd[actor] = round(
                         self.llm_cost_usd.get(actor, 0.0) + estimate_cost(model_m.group(1), inp, out), 6
                     )
-        log_file = self.base_dir / "ciel_data" / "logs" / "thoughts.log"
+        log_file = THOUGHTS_LOG_PATH
         log_file.parent.mkdir(parents=True, exist_ok=True)
         import datetime
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
