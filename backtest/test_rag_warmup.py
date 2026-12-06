@@ -1,7 +1,6 @@
 """Offline coverage for optional legacy-RAG startup warmup."""
 from __future__ import annotations
 
-import os
 import sys
 import tempfile
 import threading
@@ -14,7 +13,13 @@ from unittest.mock import patch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from agent_system import config
 from core import rag_manager
+
+
+def legacy_on():
+    """Opt into the legacy path, which is off by default."""
+    return patch.object(config, "LEGACY_RAG_ENABLED", True)
 
 
 class _Embedding:
@@ -94,7 +99,7 @@ class RagWarmupTests(unittest.TestCase):
         }
 
     def test_warmup_initializes_and_embeds_only_once(self):
-        with patch.dict(os.environ, {"LEGACY_RAG_ENABLED": "true"}), \
+        with legacy_on(), \
              patch.dict(sys.modules, self._fake_chromadb_modules()), \
              patch.object(rag_manager, "VECTOR_DB_DIR", Path(self.temp_dir.name)):
             self.assertTrue(rag_manager.warmup())
@@ -111,7 +116,8 @@ class RagWarmupTests(unittest.TestCase):
             available = rag_manager._ensure_initialized()
             results.append((available, rag_manager._collection is not None))
 
-        with patch.dict(sys.modules, self._fake_chromadb_modules(_SlowEmbedding)), \
+        with legacy_on(), \
+             patch.dict(sys.modules, self._fake_chromadb_modules(_SlowEmbedding)), \
              patch.object(rag_manager, "VECTOR_DB_DIR", Path(self.temp_dir.name)):
             first = threading.Thread(target=initialize)
             first.start()
@@ -130,19 +136,19 @@ class RagWarmupTests(unittest.TestCase):
         self.assertEqual(_SlowEmbedding.init_calls, 1)
 
     def test_warmup_respects_disabled_legacy_rag(self):
-        with patch.dict(os.environ, {"LEGACY_RAG_ENABLED": "false"}):
+        with patch.object(config, "LEGACY_RAG_ENABLED", False):
             self.assertFalse(rag_manager.warmup())
         self.assertFalse(rag_manager._initialized)
 
     def test_warmup_swallows_embedding_failure(self):
-        with patch.dict(os.environ, {"LEGACY_RAG_ENABLED": "true"}), \
+        with legacy_on(), \
              patch.object(rag_manager, "_ensure_initialized", return_value=True), \
              patch.object(rag_manager, "_embedding_fn", side_effect=RuntimeError("boom")):
             self.assertFalse(rag_manager.warmup())
         self.assertTrue(rag_manager._warmed_up)
 
     def test_background_warmup_starts_one_daemon_thread_without_joining(self):
-        with patch.object(rag_manager.threading, "Thread") as thread_class:
+        with legacy_on(), patch.object(rag_manager.threading, "Thread") as thread_class:
             thread = thread_class.return_value
             self.assertIs(rag_manager.start_background_warmup(), thread)
             self.assertIs(rag_manager.start_background_warmup(), thread)
@@ -150,6 +156,16 @@ class RagWarmupTests(unittest.TestCase):
         self.assertTrue(thread_class.call_args.kwargs["daemon"])
         self.assertEqual(thread_class.call_args.kwargs["name"], "ciel-rag-warmup")
         thread.start.assert_called_once_with()
+
+    def test_disabled_flags_start_no_thread_and_leave_the_legacy_store_unopened(self):
+        """The flag the source defaults to, so startup must not touch the legacy store."""
+        with patch.object(config, "LEGACY_RAG_ENABLED", False), \
+                patch.object(rag_manager.threading, "Thread") as thread_class, \
+                patch.object(rag_manager, "_ensure_initialized") as initialize:
+            self.assertIsNone(rag_manager.start_background_warmup())
+            self.assertFalse(rag_manager.warmup())
+        thread_class.assert_not_called()
+        initialize.assert_not_called()
 
 
 if __name__ == "__main__":

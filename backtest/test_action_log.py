@@ -82,19 +82,40 @@ class KnowledgeToolTests(unittest.TestCase):
         self.assertEqual(calm["data"]["note"], "")
 
 
-class LegacyRagFlagTests(unittest.TestCase):
-    def test_flag_defaults_on_and_gates_archive(self):
+class MemoryFlagTests(unittest.TestCase):
+    """Which store trimmed turns are archived to under each flag combination.
+
+    The flags are pinned on purpose: what the source defaults are belongs to
+    ``backtest.test_recall_default``, which loads the config without any ``.env``.
+    """
+
+    def test_archive_goes_to_the_index_only_under_the_default_flags(self):
         from unittest.mock import MagicMock, patch
         from agent_system import config
         from core import llm_connector
-        self.assertTrue(config.LEGACY_RAG_ENABLED)
         fake = MagicMock()
-        msg = MagicMock(type="human", content="hi")
-        ai = MagicMock(type="ai", content="yo")
-        with patch.object(llm_connector.rag_manager, "embed_and_save", return_value=True) as save:
-            with patch.object(config, "LEGACY_RAG_ENABLED", False):
-                llm_connector.CielCore._archive_to_rag(fake, [msg, ai])
-            self.assertEqual(save.call_count, 0)
+        msg, ai = MagicMock(type="human", content="hi"), MagicMock(type="ai", content="yo")
+        with patch.object(config, "KNOWLEDGE_INDEX_ENABLED", True), \
+                patch.object(config, "LEGACY_RAG_ENABLED", False):
+            with patch.object(llm_connector.rag_manager, "embed_and_save", return_value=True) as save:
+                with patch("core.chat_recall.archive", return_value=True) as index_archive:
+                    llm_connector.CielCore._archive_to_rag(fake, [msg, ai])
+        index_archive.assert_called_once_with(["Human: hi | Ai: yo"])
+        save.assert_not_called()
+
+    def test_the_legacy_store_is_written_to_only_when_it_is_opted_in(self):
+        from unittest.mock import MagicMock, patch
+        from agent_system import config
+        from core import llm_connector
+        fake = MagicMock()
+        msg, ai = MagicMock(type="human", content="hi"), MagicMock(type="ai", content="yo")
+        with patch.object(config, "LEGACY_RAG_ENABLED", True), \
+                patch.object(config, "KNOWLEDGE_INDEX_ENABLED", False):
+            with patch.object(llm_connector.rag_manager, "embed_and_save", return_value=True) as save:
+                with patch("core.chat_recall.archive", return_value=True) as index_archive:
+                    llm_connector.CielCore._archive_to_rag(fake, [msg, ai])
+        save.assert_called_once_with("Human: hi | Ai: yo")
+        index_archive.assert_not_called()
 
 
 if __name__ == "__main__":

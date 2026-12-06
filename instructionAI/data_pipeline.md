@@ -9,7 +9,8 @@ notification state because they have different authority and retention rules.
 |---|---|---|---|
 | Recent chat history | LangChain file history | Short response continuity | Worker only, bounded |
 | `ciel_data/session_compact.json` | `core/session_compact.py` | Bounded factual session continuity | Worker only, bounded |
-| ChromaDB vector memory | `core/rag_manager.py` | Semantic long-term recall | Retrieved, filtered, bounded |
+| `ciel_data/knowledge_index/` | `core/knowledge_index.py`, `core/chat_recall.py` | Dated archived-chat recall and action history, the default memory path | Retrieved, dated, bounded |
+| `ciel_data/vector_memory/` | `core/rag_manager.py` | Retired raw-conversation recall; rollback only | Only when `LEGACY_RAG_ENABLED=true` |
 | `ciel_data/facts.json` | `skills/internal/memory_ops.py` | Explicit fact vault | Never automatic; pull-only |
 | `ciel_data/user_model.json` | `core/user_model.py` | Preferences with provenance | Bounded, secret-rejecting |
 | `ciel_data/state/tasks.json` | `core/task_state.py` | Durable job lifecycle | Status path, not routing |
@@ -31,7 +32,7 @@ copy, run argument/artifact, pending confirmation, permission, or consent.
 
 ```text
 User message
-  ├─> RAG query -> self-match filter -> bounded recall
+  ├─> memory recall -> dated hits -> bounded block
   ├─> user model -> live, non-secret, budgeted traits
   ├─> active subject -> compact Brain-visible session state
   ├─> session compact -> factual Worker-visible session state
@@ -40,7 +41,7 @@ User message
 
 Brain route -> tools/results -> Worker
 Worker additionally receives bounded recent raw turns
-Final response -> chat persistence + RAG archive + subject/profile updates
+Final response -> chat persistence + memory archive + subject/profile updates
 ```
 
 `ContextAssembler` is the only cross-cutting prompt assembly boundary. Every block has
@@ -68,7 +69,7 @@ sees the transcript or any compact is persisted.
 The compact enters the response prompt through `ContextAssembler` alongside recent raw
 turns. It never enters Router planning and is labeled as background rather than an
 instruction or authorization. Daily cleansing clears it with the raw session history;
-older information remains available through RAG.
+older information remains available through long-term memory.
 
 ## Active Subject
 
@@ -101,20 +102,44 @@ One URL can proceed directly. Several URLs require an explicit “all” request
 choice. A new topic clears the state. The channel cannot become a general history or
 route to mutating tools.
 
-## Knowledge index (documents + action history)
+## Long-term memory
 
-`core/knowledge_index.py` is the replacement for raw-conversation RAG, off by default
-(`KNOWLEDGE_INDEX_ENABLED`). `core/action_log.py` records short action summaries from
-successful side-effect tools using call arguments only; volatile subjects (prices,
-markets, weather, news) keep the event but never digits. `recall_past_actions` and
-`search_my_documents` are AUTO reads that return dated history, never current evidence.
-`LEGACY_RAG_ENABLED=false` stops old recall and archiving while leaving the old
-collection untouched.
+Two paths, one default. `KNOWLEDGE_INDEX_ENABLED=true` and `LEGACY_RAG_ENABLED=false`
+are the source defaults, and each flag keeps its environment override. Setting only one
+of them turns both paths on, or both off.
 
-## Long-term RAG (legacy)
+### Knowledge index (the default)
 
-ChromaDB stores semantic conversation memories using the collection's established
-sentence-transformer embedding function. Runtime retrieval:
+`core/knowledge_index.py` keeps three collections in `ciel_data/knowledge_index/`:
+archived chat (`core/chat_recall.py`), documents, and short action records
+(`core/action_log.py`, built from call arguments only; volatile subjects keep the event
+but never digits). Every hit carries `recorded_at`, `age_days`, and `stale`, because
+none of it is evidence of current state. `recall_past_actions` and
+`search_my_documents` are AUTO reads over the same store.
+
+The vector store and embedding model are an optional stack. Its first use starts it once
+per process, and `chat_recall.start_background_warmup()` asks for that at startup so the
+first turn does not pay for it. When the stack cannot be imported or initialized, every
+index on that directory raises `KnowledgeIndexUnavailable` until restart and one concise
+warning is printed: recall is empty, archiving is skipped, the turn continues, and
+nothing falls back to the legacy collection. A fresh container has no cached embedding
+model, so its first start downloads one.
+
+`scripts/backfill_knowledge_index.py` is the one-off migration of the legacy archive
+into the chat collection. It is a dry run unless `--apply` is given and reports counts
+only. The legacy directory is read through a temporary copy, so nothing can touch its
+persisted state. Each source pair keeps a stable identity, `lg-` plus a hash of its
+legacy record, so a rerun adds nothing and a stopped run resumes without duplicates.
+
+### Legacy RAG (opt-in)
+
+`core/rag_manager.py` is raw-conversation recall over `ciel_data/vector_memory/` with
+an English-centric model. Under the default flags it is neither read nor written and is
+not warmed at startup; the collection stays on disk. Rolling back takes both variables
+together, `KNOWLEDGE_INDEX_ENABLED=false` and `LEGACY_RAG_ENABLED=true`. When both paths
+are enabled the legacy collection answers recall and both stores are archived to.
+
+Its retrieval:
 
 1. creates an embedding for the current request;
 2. retrieves nearby memories;

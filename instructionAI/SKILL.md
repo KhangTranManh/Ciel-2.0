@@ -36,6 +36,9 @@ Current baseline:
   synchronization remain later phases.
 - Telegram image uploads are analyzed on headless deployments through independent
   `image_file_ops`; live VPS acceptance passed with three real uploads on 2026-11-02.
+- Chat recall and archiving use the KnowledgeIndex by default. The legacy
+  raw-conversation RAG collection is retired: it stays on disk untouched and returns
+  only through the two-variable rollback.
 - No graphical client is currently shipped. Remote clients use the API WebSocket
   protocol and must fail closed on confirmation requests.
 
@@ -200,6 +203,18 @@ Living files outside this directory:
 21. `ciel_data/facts.json` is pull-only and may contain sensitive facts; it is never
     injected. `ciel_data/user_model.json` is bounded push context and rejects secret-like
     keys or values. These stores never merge.
+
+21a. Long-term memory has two paths and one default. `KNOWLEDGE_INDEX_ENABLED=true` and
+    `LEGACY_RAG_ENABLED=false` are the source defaults: a turn recalls from and archives
+    to `core/chat_recall.py` over the KnowledgeIndex, and the legacy collection that
+    `core/rag_manager.py` reads is neither recalled from nor archived to. Each flag
+    keeps its environment override. The rollback is both variables together
+    (`KNOWLEDGE_INDEX_ENABLED=false`, `LEGACY_RAG_ENABLED=true`); setting only one turns
+    both paths on, or both off. The legacy collection is never a fallback: when the
+    index's optional stack cannot start, recall is empty, archiving is skipped, one
+    warning is printed, and the turn continues. A restart tries again.
+    `scripts/backfill_knowledge_index.py` is the one-off migration of the legacy archive
+    into the index: dry run unless `--apply` is given, counts only, safe to rerun.
 
 22. Durable tasks, conversational memory, plans, reminders, native calendar events,
     and todos are distinct. Monthly goals, weekly tasks, one-time reminders, and native

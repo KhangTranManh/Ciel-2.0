@@ -1,6 +1,7 @@
 """test_rag_memory.py — The "Amnesia" Test for Hybrid Memory.
 
-This test proves that Ciel's long-term RAG memory works by:
+This live test proves that Ciel's LEGACY long-term RAG memory still works when it is
+opted into (chat recall moved to the KnowledgeIndex), by:
   1. Telling Ciel a unique, fictional fact.
   2. Flooding the short-term memory (20 msgs) to force the fact out.
   3. Asking Ciel to recall the fact — which now only exists in RAG.
@@ -10,6 +11,7 @@ Success Criteria:
   - thoughts.log shows [RAG] [ARCHIVED] and [RAG] [RECALLED] entries.
 """
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -17,6 +19,12 @@ from colorama import init, Fore, Style
 
 # Allow imports from project root
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# This suite exercises the legacy collection (rag_manager), which is off by default. The
+# two variables below are the documented rollback; they must be set before Ciel's config
+# is imported, and they apply to this process only.
+os.environ["LEGACY_RAG_ENABLED"] = "true"
+os.environ["KNOWLEDGE_INDEX_ENABLED"] = "false"
 
 init(autoreset=True)
 

@@ -348,9 +348,16 @@ Focused suites may run directly. Planner behavior belongs in
 `backtest/test_reminders.py`; native event storage/read safety belongs in
 `backtest/test_native_calendar.py`; email rendering, send confirmation, and dedupe belong in
 `backtest/test_outbound.py`; API token checks belong in `backtest/test_api_auth.py`
-(FastAPI `TestClient` without entering its context, so Ciel never starts); pure
+(FastAPI `TestClient` without entering its context, so Ciel never starts); memory path,
+flag, rollback, and fail-soft behavior belongs in `backtest/test_recall_default.py`; the
+legacy-to-index migration belongs in `backtest/test_backfill_knowledge_index.py`; pure
 safeguards belong in the closest maintained unit suite. Do not add permanent
 `_smoke_*.py` files for one deployment event.
+
+Suites that drive a turn through `CielCore` stub the memory they do not test
+(`chat_recall.recall`, `rag_manager.search_similar`) and never open the real
+`ciel_data/knowledge_index/`. The unit runner gives every unit suite its own empty
+`KNOWLEDGE_INDEX_DIR` and keeps ChromaDB's telemetry off as a second line of defense.
 
 Live tests:
 
@@ -388,6 +395,8 @@ High-risk changes requiring broad regression and explicit review:
 - `thoughts.log` format;
 - context routing boundaries;
 - RAG collection embedding configuration;
+- the KnowledgeIndex embedding model and the identity of an archived exchange (both
+  decide which existing rows a rerun or a migration would duplicate);
 - planner identity/schema rules;
 - prompt-harness policy, sanitizer, apply, or rollback boundaries;
 - Docker mounts and one-writer assumptions;

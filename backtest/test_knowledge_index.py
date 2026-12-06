@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
-import shutil
 import tempfile
 import time
 import unittest
 from pathlib import Path
+
+# ChromaDB reports each new client to PostHog unless told not to; a unit run stays offline.
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "false")
 
 try:
     import chromadb  # noqa: F401
@@ -16,6 +19,7 @@ try:
 except Exception:  # pragma: no cover
     HAVE_CHROMA = False
 
+from backtest._temp_store import remove_store
 from core.knowledge_index import (
     KnowledgeIndex, chunk_text, format_for_prompt, ACTION_MAX_CHARS,
 )
@@ -46,9 +50,8 @@ class KnowledgeIndexTests(unittest.TestCase):
         self.idx = KnowledgeIndex(self.root / "db", embedding_fn=FakeEmbed())
 
     def tearDown(self):
-        self.idx._client = None
-        self.idx._cols.clear()
-        shutil.rmtree(self.root, ignore_errors=True)
+        self.idx.close()
+        remove_store(self.root)  # the database file is let go of a moment after close
 
     def test_chunking_is_bounded_and_keeps_all_text(self):
         text = "\n\n".join(f"Đoạn {i} " + "từ " * 120 for i in range(5))
@@ -134,6 +137,25 @@ class KnowledgeIndexTests(unittest.TestCase):
                                             index=self.idx, background=False))
         self.assertIn("review", chat_recall.recall("lịch họp review thứ mấy", index=self.idx))
         self.assertEqual(chat_recall.recall("anything", index=object()), "")
+
+    # ---- stable identities (used by the legacy backfill) -----------------------
+    def test_a_stable_identity_updates_one_row_instead_of_adding_a_copy(self):
+        first = self.idx.record_chat("Human: hỏi | Ai: trả lời cũ", ident="lg-1")
+        second = self.idx.record_chat("Human: hỏi | Ai: trả lời mới", ident="lg-1")
+        self.assertEqual((first, second), ("lg-1", "lg-1"))
+        self.assertEqual(self.idx.count("chat"), 1)
+        self.assertIn("mới", self.idx.search("hỏi trả lời", "chat", min_cosine=-1)[0].text)
+
+    def test_stored_ids_drops_missing_and_repeated_ids(self):
+        self.idx.record_chat("Human: hỏi | Ai: trả lời", ident="lg-1")
+        self.assertEqual(self.idx.stored_ids("chat", ["lg-1", "lg-1", "lg-2"]), {"lg-1"})
+        self.assertEqual(self.idx.stored_ids("chat", []), set())
+
+    def test_close_releases_the_store_and_the_next_use_reopens_it(self):
+        self.idx.record_chat("Human: hỏi | Ai: trả lời")
+        self.idx.close()
+        self.assertIsNone(self.idx._client)
+        self.assertEqual(self.idx.count("chat"), 1)
 
 
 if __name__ == "__main__":

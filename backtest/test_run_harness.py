@@ -410,9 +410,12 @@ class ReplayTests(unittest.TestCase):
             validate_tool_args=lambda *a: None,
         )
         core.run_manager = RunManager(core, RunStore(core.base_dir / "runs.db"))
-        self.recall = patch("core.llm_connector.rag_manager.search_similar", return_value="")
-        self.recall.start()
-        self.addCleanup(self.recall.stop)
+        # Replay is about lane selection, so long-term memory answers from nowhere:
+        # whichever store the flags select must not be opened by these tests.
+        for target in ("core.llm_connector.rag_manager.search_similar", "core.chat_recall.recall"):
+            stub = patch(target, return_value="")
+            stub.start()
+            self.addCleanup(stub.stop)
 
     def last_run(self):
         return self.core.run_manager.store.get(self.core.run_manager.last_run_id)
