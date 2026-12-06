@@ -115,6 +115,26 @@ keeps multiple histories; it is not a concurrent multi-job scheduler or an autom
 resume queue. Arbitrary interrupted work must be explicitly reissued, with current
 data and fresh permission checks.
 
+### Crash-recovery suite
+
+`backtest/test_crash_recovery.py` (unit tier, `run_all` name `crash_recovery`) proves
+the rules above against a real process. `backtest/crash_recovery_child.py` builds the
+real `CielCore()` with the harness enabled and `base_dir` pointed at a fresh temp data
+dir. Only Brain/Worker/Router, the two tools (`slow_read`, a fake `send_gmail_message`),
+RAG recall and tiktoken's encoding download are replaced. An audit hook refuses and
+records any write outside the data dir and any network attempt. The test kills the
+child with `Popen.kill()` (Ciel installs no SIGTERM handler, so SIGTERM and SIGKILL
+behave the same), restarts it on the same data dir, and asserts:
+
+| Case | Killed | After restart |
+|---|---|---|
+| a | inside a tool step | run and step `interrupted`, `automatic_replay: false`, tool not re-run |
+| b1 | while a live confirmation (plan-level or per-call) blocks | `interrupted`, no pending action, "yes" sends nothing and asks nothing |
+| b2 | after a preview staged `pending_action.json` (idle, or before the wait was recorded) | the staged action is restored, but "yes" asks the new process for a fresh confirmation; denied, nothing is sent |
+| c | after one send of a two-send plan finished, before the next started | first send not repeated, second never started, completed step kept |
+
+Delete the two files and the `SUITES` entry to remove it; nothing else imports them.
+
 ## Limits and completion
 
 The step ceiling counts logical steps entering the shared boundary, including

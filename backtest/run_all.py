@@ -256,6 +256,13 @@ SUITES: list[Suite] = [
         "Test runs write thoughts.log to CIEL_LOG_DIR, never to the real audit log",
     ),
     Suite(
+        "crash_recovery",
+        "backtest.test_crash_recovery",
+        "unit",
+        "Real Ciel process killed mid-tool / mid-approval / between sends; restart marks "
+        "the run interrupted, no replay, no stale approval, no duplicate send (0 network)",
+    ),
+    Suite(
         "integration",
         "backtest.test_integration",
         "live",
