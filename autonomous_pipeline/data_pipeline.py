@@ -16,7 +16,7 @@ sys.path.insert(0, str(BASE_DIR))
 # Load environment variables
 load_dotenv(BASE_DIR / ".env")
 
-from agent_system import config
+from agent_system.log_paths import thoughts_log_path
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -127,8 +127,14 @@ def log_deepseek_call(actor, action, prompt, response):
 
 STATE_PATH = Path(__file__).resolve().parent / "state.json"
 
+# The audit log Ciel uses when CIEL_LOG_DIR is unset (agent_system.log_paths default).
+DEFAULT_THOUGHTS_LOG = (BASE_DIR / "ciel_data" / "logs" / "thoughts.log").resolve()
+
 DEFAULT_STATE = {
     "last_processed_seek": 0,
+    # CIEL_LOG_DIR can point Ciel at a different thoughts.log; each file keeps its own
+    # read cursor, keyed by resolved path, so switching logs never resumes mid-entry.
+    "last_processed_seek_by_path": {},
     "total_processed": 0,
     "total_accepted": 0,
     "total_rejected": 0,
@@ -164,9 +170,35 @@ def save_state(state):
         print(f"[-] Failed to save state.json: {e}")
 
 
-def get_new_log_entries(last_seek):
+def _read_seek(state, log_path):
+    """Read cursor for one log file.
+
+    Only the default log falls back to the legacy single-file cursor: that key has
+    always described it. For any other log an inherited offset would be a position in
+    a different file, so reading starts at 0.
+    """
+    key = str(log_path.resolve())
+    by_path = state.get("last_processed_seek_by_path") or {}
+    if key in by_path:
+        return by_path[key]
+    if key == str(DEFAULT_THOUGHTS_LOG):
+        return state.get("last_processed_seek", 0)
+    return 0
+
+
+def _write_seek(state, log_path, new_seek):
+    """Store the read cursor for one log file."""
+    key = str(log_path.resolve())
+    state.setdefault("last_processed_seek_by_path", {})[key] = new_seek
+    # The default log also keeps the legacy key, so an older checkout that reads only
+    # that one resumes where this run stopped instead of re-reading the whole file.
+    if key == str(DEFAULT_THOUGHTS_LOG):
+        state["last_processed_seek"] = new_seek
+
+
+def get_new_log_entries(last_seek, log_path=None):
     """Read only the newly appended content from thoughts.log since the last run."""
-    log_path = config.THOUGHTS_LOG_PATH
+    log_path = log_path or thoughts_log_path()
     if not log_path.exists():
         print("[-] thoughts.log does not exist yet.")
         return "", last_seek
@@ -739,14 +771,15 @@ def main():
     
     # 1. Load state
     state = load_state()
-    last_seek = state.get("last_processed_seek", 0)
+    log_path = thoughts_log_path()
+    last_seek = _read_seek(state, log_path)
     print(f"[*] Reading log file from seek cursor: {last_seek}")
     
     # 2. Fetch new log differences
-    new_content, new_seek = get_new_log_entries(last_seek)
+    new_content, new_seek = get_new_log_entries(last_seek, log_path)
     if not new_content:
         print("[*] No new log data since last audit. Updating seek cursor and generating summary.")
-        state["last_processed_seek"] = new_seek
+        _write_seek(state, log_path, new_seek)
         current_dataset_size = get_dataset_size()
         state["cumulative_dataset_size"] = current_dataset_size
         save_state(state)
@@ -875,7 +908,7 @@ def main():
     current_dataset_size = get_dataset_size()
     
     # 6. Update state
-    state["last_processed_seek"] = new_seek
+    _write_seek(state, log_path, new_seek)
     state["total_processed"] += processed_today
     state["total_accepted"] += accepted_today
     state["total_rejected"] += rejected_today

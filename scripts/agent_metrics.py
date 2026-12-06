@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agent_system import config
+from agent_system.log_paths import thoughts_log_path
 
 HEADER_RE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] \[([A-Z_]+)\] \[([A-Za-z_/]+)\]\s*$")
 KV_RE = re.compile(r"(\w+)=(\S+)")
@@ -253,7 +253,7 @@ def render(m: dict, r: dict) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--since-days", type=float, default=None)
-    ap.add_argument("--log", default=str(config.THOUGHTS_LOG_PATH))
+    ap.add_argument("--log", default=str(thoughts_log_path()))
     ap.add_argument("--runs-db", default=str(ROOT / "ciel_data" / "runs.db"))
     ap.add_argument("--json", action="store_true", help="also write JSON to backtest/logs/")
     args = ap.parse_args(argv)

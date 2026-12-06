@@ -1,16 +1,22 @@
 """Guard: a test run must never write to the real audit log.
 
-``thoughts.log`` holds real prompts, tool results, and email bodies. Every writer and
-reader now takes its path from ``agent_system.config`` (``CIEL_LOG_DIR``), and
-``backtest/run_all.py`` points each child suite at a fresh temporary directory. This
-suite keeps that contract from quietly regressing:
+``thoughts.log`` holds real prompts, tool results, and email bodies. The path comes
+from ``agent_system/log_paths.py`` (``CIEL_LOG_DIR``, resolved on every call) and every
+writer asks for it per write, so a redirect is honored even after ``core`` is imported.
+``backtest/run_all.py`` points each child suite at a fresh temporary directory, and a
+suite that builds the core redirects again itself when run alone
+(``backtest._log_isolation._isolate_logs()`` in its ``__main__``/``main()`` entry, or
+once per pytest session from ``backtest/conftest.py``). This suite keeps that contract
+from quietly regressing:
 
-  1. snapshot the real default log path with ``os.stat`` only;
-  2. run an existing unit suite that builds ``CielCore`` with ``CIEL_LOG_DIR`` set;
-  3. check how ``agent_system.config`` resolves the variable (set and unset);
-  4. call the core log-writer once with ``CIEL_LOG_DIR`` set;
-  5. check that every suite which builds the core isolates itself when run alone;
-  6. assert the real path is unchanged.
+  1. sentinel checks: hand a child a synthetic ``thoughts.log`` through
+     ``CIEL_LOG_DIR``, run the real runner (``run_all --suite quality_guards``) and the
+     standalone suite, and assert the sentinel's bytes, size and ``mtime_ns`` are
+     untouched while the redirected log received entries;
+  2. check how ``agent_system.config`` resolves the variable (set and unset);
+  3. call the core log-writer once with a redirect applied after ``core`` was imported;
+  4. check that every suite which builds the core isolates itself at its entry;
+  5. assert the real path is unchanged.
 
 The real log is never opened, read, or copied here, and ``CIEL_LOG_DIR`` is never
 pointed at it.
@@ -41,13 +47,29 @@ REAL_LOG = ROOT / "ciel_data" / "logs" / "thoughts.log"
 # the unit tier, and disables the external tool packs itself, so it passes offline
 # whether or not run_all prepared the environment.
 CORE_SUITE = "backtest.test_quality_guards"
+CORE_SUITE_NAME = "quality_guards"  # its name in run_all's SUITES, for `run_all --suite`
 # Same prefix as backtest/run_all.py, so both kinds of directory are recognizable.
 TEMP_PREFIX = "ciel_test_logs_"
 ENTRY_HEADER_RE = re.compile(r"^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] \[")
 RESULT_RE = re.compile(r"RESULT:\s*(\d+)/(\d+)\s*passed")
+# Where a suite wrote: its own line from _isolate_logs(), or run_all's echo of it (the
+# streamed tail of a long suite no longer contains the original).
+ISOLATION_LINE_RE = re.compile(
+    r"^(?:\[log isolation\] thoughts\.log -> |\s*Suite audit log:\s*)(.+?)\s*$", re.MULTILINE
+)
+RUNNER_AUDIT_RE = re.compile(r"^\s*Audit log:\s*(.+?)\s*$", re.MULTILINE)
+RUNNER_TOTAL_RE = re.compile(r"TOTAL:\s*(\d+) PASS / (\d+) FAIL out of (\d+) suites")
+# A synthetic audit log that no test has any reason to write to.
+SENTINEL_BYTES = (
+    b"[2000-01-01 00:00:00] [TEST] [SENTINEL]\n"
+    b"synthetic thoughts.log: a test run must leave it byte-for-byte identical\n"
+    + b"-" * 60 + b"\n"
+)
+# Pinned mtime (2000-01-01 UTC): older than any clock tick a child could rewrite it in.
+SENTINEL_MTIME = 946684800
 
-# This process never imports core: config reads CIEL_LOG_DIR once at import time, so
-# every probe runs in a child that receives exactly the environment being tested.
+# This process never imports core; every probe runs in a child that receives exactly
+# the environment being tested.
 _CONFIG_PROBE = """
 import json, os
 from agent_system import config
@@ -58,9 +80,12 @@ print(json.dumps({
 }))
 """
 _WRITER_PROBE = """
-import sys, threading
+import os, sys, threading
 from core.llm_connector import CielCore
-# No clients and no tool packs: only the log writer runs, so this stays offline.
+# core is imported: agent_system.config has already resolved the inherited
+# CIEL_LOG_DIR. Redirect only now. No clients and no tool packs run, so this stays
+# offline.
+os.environ["CIEL_LOG_DIR"] = sys.argv[2]
 core = CielCore.__new__(CielCore)
 core._log_lock = threading.RLock()
 core._log_thought("TEST", "LOG_ISOLATION_PROBE", sys.argv[1])
@@ -87,6 +112,13 @@ def _scratch_dir() -> Path:
     return path
 
 
+def _keep_for_cleanup(path: Path) -> None:
+    """A ciel_test_logs_* dir a child created directly under the temp dir: removed on pass."""
+    resolved, temp_root = path.resolve(), Path(tempfile.gettempdir()).resolve()
+    if resolved.parent == temp_root and resolved.name.startswith(TEMP_PREFIX):
+        _scratch.append(resolved)
+
+
 def _snapshot(path: Path) -> tuple[bool, int, int]:
     """(exists, size, mtime_ns) of the real log. os.stat only: its bytes are never read."""
     try:
@@ -94,6 +126,29 @@ def _snapshot(path: Path) -> tuple[bool, int, int]:
     except FileNotFoundError:
         return (False, 0, 0)
     return (True, stat.st_size, stat.st_mtime_ns)
+
+
+def _fingerprint(path: Path) -> tuple[bytes, int, int] | None:
+    """(bytes, size, mtime_ns) of a temp log. Never called on the real log."""
+    if not path.exists():
+        return None
+    stat = os.stat(path)
+    return path.read_bytes(), stat.st_size, stat.st_mtime_ns
+
+
+def _describe(mark) -> str:
+    if mark is None:
+        return "missing"
+    return f"size={mark[1]} mtime_ns={mark[2]}"
+
+
+def _sentinel() -> tuple[Path, Path, tuple[bytes, int, int]]:
+    """(dir, log, fingerprint) of a synthetic thoughts.log a child inherits as CIEL_LOG_DIR."""
+    sentinel_dir = _scratch_dir()
+    sentinel_log = sentinel_dir / "thoughts.log"
+    sentinel_log.write_bytes(SENTINEL_BYTES)
+    os.utime(sentinel_log, (SENTINEL_MTIME, SENTINEL_MTIME))
+    return sentinel_dir, sentinel_log, _fingerprint(sentinel_log)
 
 
 def _run(cmd: list[str], log_dir: str | None) -> tuple[int, str]:
@@ -138,23 +193,70 @@ def _count_entries(path: Path) -> int:
                if ENTRY_HEADER_RE.match(line))
 
 
-def check_suite_subprocess() -> None:
-    print(f"\n[1] Unit suite {CORE_SUITE} with CIEL_LOG_DIR pointing at a temp dir")
-    log_dir = _scratch_dir()
-    code, out = _run([sys.executable, "-m", CORE_SUITE], str(log_dir))
+def check_sentinel(what: str, sentinel_dir: Path, before: tuple[bytes, int, int], out: str,
+                   runner_dir: Path | None = None) -> None:
+    """Assert the sentinel a child inherited is untouched and the entries went elsewhere.
+
+    ``before`` is the sentinel's fingerprint taken right after it was written. ``out``
+    is the child's output. ``runner_dir`` is run_all's own fresh directory, the
+    fallback when the child printed no isolation line.
+    """
+    after = _fingerprint(sentinel_dir / "thoughts.log")
+    check(
+        f"{what}: the inherited thoughts.log is untouched (bytes, size, mtime_ns)",
+        after is not None and after == before and before[0] == SENTINEL_BYTES,
+        f"before={_describe(before)} after={_describe(after)}",
+    )
+    redirect = ISOLATION_LINE_RE.search(out)
+    redirected = Path(redirect.group(1)) if redirect else runner_dir
+    entries = _count_entries(redirected / "thoughts.log") if redirected else 0
+    check(
+        f"{what}: audit entries went to a redirected log, not the inherited one",
+        redirected is not None
+        and redirected.resolve() != sentinel_dir.resolve()
+        and entries > 0,
+        f"redirected={redirected} entries={entries}\n{_tail(out)}",
+    )
+    if runner_dir is not None:
+        # The directory run_all hands its child is an inherited value too.
+        check(
+            f"{what}: the suite replaces even the directory run_all gave it",
+            redirected is not None and redirected.resolve() != runner_dir.resolve(),
+            f"run_all={runner_dir} redirected={redirected}",
+        )
+    for path in (redirected, runner_dir):
+        if path is not None:
+            _keep_for_cleanup(path)
+
+
+def check_standalone_sentinel() -> None:
+    print(f"\n[1a] Standalone {CORE_SUITE} with CIEL_LOG_DIR pointing at a sentinel log")
+    sentinel_dir, _, before = _sentinel()
+    code, out = _run([sys.executable, "-m", CORE_SUITE], str(sentinel_dir))
     match = RESULT_RE.search(out)
     check(
-        f"{CORE_SUITE} passes with the redirected log",
+        f"{CORE_SUITE} passes",
         code == 0 and match is not None
         and match.group(1) == match.group(2) and int(match.group(2)) > 0,
         f"exit={code}, result={match.group(0) if match else 'no RESULT line'}\n{_tail(out)}",
     )
-    entries = _count_entries(log_dir / "thoughts.log")
+    check_sentinel("standalone suite", sentinel_dir, before, out)
+
+
+def check_runner_sentinel() -> None:
+    """The real runner, scoped to one suite so it cannot recurse into this guard."""
+    print(f"\n[1b] Real runner: run_all --suite {CORE_SUITE_NAME}, CIEL_LOG_DIR pointing at a sentinel log")
+    sentinel_dir, _, before = _sentinel()
+    code, out = _run([sys.executable, "-m", "backtest.run_all", "--suite", CORE_SUITE_NAME],
+                     str(sentinel_dir))
+    total, audit = RUNNER_TOTAL_RE.search(out), RUNNER_AUDIT_RE.search(out)
     check(
-        "the suite's audit entries landed in the temp dir",
-        entries > 0,
-        f"{log_dir / 'thoughts.log'} holds {entries} entries",
+        f"run_all --suite {CORE_SUITE_NAME} runs that one suite and passes",
+        code == 0 and total is not None and total.groups() == ("1", "0", "1") and audit is not None,
+        f"exit={code}, summary={total.group(0) if total else 'no TOTAL line'}\n{_tail(out)}",
     )
+    runner_dir = Path(audit.group(1)) if audit else None
+    check_sentinel("run_all", sentinel_dir, before, out, runner_dir)
 
 
 def check_config_resolution() -> None:
@@ -188,17 +290,56 @@ def check_config_resolution() -> None:
 
 
 def check_core_writer() -> None:
-    print("\n[3] Core log-writer with CIEL_LOG_DIR pointing at a temp dir (offline, no LLM)")
-    log_dir = _scratch_dir()
+    print("\n[3] Core log-writer redirected after core was imported (offline, no LLM)")
+    inherited_dir, late_dir = _scratch_dir(), _scratch_dir()
     nonce = os.urandom(8).hex()
-    code, out = _run([sys.executable, "-c", _WRITER_PROBE, nonce], str(log_dir))
-    log_file = log_dir / "thoughts.log"
-    text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.exists() else ""
+    code, out = _run([sys.executable, "-c", _WRITER_PROBE, nonce, str(late_dir)], str(inherited_dir))
+    late_log = late_dir / "thoughts.log"
+    text = late_log.read_text(encoding="utf-8", errors="replace") if late_log.exists() else ""
     check(
-        "the entry landed in <tmp>/thoughts.log",
+        "the entry landed in the directory set after import",
         code == 0 and "[TEST] [LOG_ISOLATION_PROBE]" in text and nonce in text,
-        f"exit={code}, log={'missing' if not log_file.exists() else 'written'}\n{_tail(out)}",
+        f"exit={code}, log={'missing' if not late_log.exists() else 'written'}\n{_tail(out)}",
     )
+    check(
+        "nothing landed in the inherited directory",
+        not (inherited_dir / "thoughts.log").exists(),
+        f"{inherited_dir / 'thoughts.log'} was created",
+    )
+
+
+def _is_isolate_call(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "_isolate_logs")
+
+
+def _is_main_guard(node: ast.AST) -> bool:
+    """`if __name__ == "__main__":` at module level."""
+    if not isinstance(node, ast.If) or not isinstance(node.test, ast.Compare):
+        return False
+    left, comparators = node.test.left, node.test.comparators
+    return (isinstance(left, ast.Name) and left.id == "__name__"
+            and any(isinstance(c, ast.Constant) and c.value == "__main__" for c in comparators))
+
+
+def _isolates_at_entry(tree: ast.Module) -> bool:
+    """_isolate_logs() runs without a test calling it first.
+
+    Accepted places: a ``__main__`` block, or a function such as ``main()`` that a
+    ``__main__`` block calls. A module-level call is rejected: it would be an import-time
+    side effect that breaks in-process pytest collection.
+    """
+    main_blocks = [node for node in tree.body if _is_main_guard(node)]
+    entry_names = {name.id for block in main_blocks for name in ast.walk(block)
+                   if isinstance(name, ast.Name)}
+    for stmt in tree.body:
+        is_entry_function = (
+            isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name in entry_names
+        )
+        reaches_entry = stmt in main_blocks or is_entry_function
+        if reaches_entry and any(_is_isolate_call(node) for node in ast.walk(stmt)):
+            return True
+    return False
 
 
 def check_standalone_coverage() -> None:
@@ -220,17 +361,13 @@ def check_standalone_coverage() -> None:
                 name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
                 if name in constructors:
                     builds_core = True
-        isolates = any(
-            isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            and node.func.id == "_isolate_logs"
-            for node in ast.walk(tree)
-        )
-        if builds_core and not isolates:
+        if builds_core and not _isolates_at_entry(tree):
             missing.append(path.name)
     check(
-        "every backtest suite that constructs CielCore/AgentLoop calls _isolate_logs()",
+        "every backtest suite that constructs CielCore/AgentLoop calls _isolate_logs() "
+        "in its __main__/main() entry, not at import",
         not missing and not unparseable,
-        (f"missing _isolate_logs(): {', '.join(missing)}; " if missing else "")
+        (f"missing _isolate_logs() at the entry: {', '.join(missing)}; " if missing else "")
         + (f"unparseable: {', '.join(unparseable)}" if unparseable else ""),
     )
 
@@ -244,7 +381,8 @@ def main() -> int:
     before = _snapshot(REAL_LOG)
     print(f"  Before: exists={before[0]} size={before[1]} mtime_ns={before[2]}")
 
-    check_suite_subprocess()
+    check_standalone_sentinel()
+    check_runner_sentinel()
     check_config_resolution()
     check_core_writer()
     check_standalone_coverage()

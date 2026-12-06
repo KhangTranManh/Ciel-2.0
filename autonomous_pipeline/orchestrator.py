@@ -12,7 +12,6 @@ sys.path.insert(0, str(BASE_DIR))
 # Load environment variables
 load_dotenv(BASE_DIR / ".env")
 
-from agent_system import config
 from autonomous_pipeline.data_pipeline import load_state, save_state
 
 
@@ -98,7 +97,7 @@ def main():
                 )
 
                 # Snapshot log position BEFORE Ciel (or Chaos) writes new entries
-                log_path = config.THOUGHTS_LOG_PATH
+                log_path = BASE_DIR / "ciel_data" / "logs" / "thoughts.log"
                 pre_task_seek = log_path.stat().st_size if log_path.exists() else 0
 
                 if is_chaos_cycle:

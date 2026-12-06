@@ -42,8 +42,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backtest._log_isolation import _isolate_logs
 
-_isolate_logs()
-
+# No isolation call at import time: pytest collection must be side-effect free
+# (backtest/conftest.py isolates a pytest session). A standalone run isolates in main().
 from core.continuation import ContinuationPolicy, LoopBudget, StepRecord   # noqa: E402
 from core.rag_manager import _normalize_for_selfmatch                     # noqa: E402
 
@@ -706,6 +706,7 @@ def test_bounded_search_retry_classifier():
 
 
 def main():
+    _isolate_logs()
     print("=" * 72)
     print("CONVERSATION BUGS SUITE — found by reading a real transcript")
     print("=" * 72)

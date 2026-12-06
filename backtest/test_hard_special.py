@@ -34,31 +34,31 @@ if str(ROOT) not in sys.path:
 
 from backtest._log_isolation import _isolate_logs
 
-_isolate_logs()
-
+# No isolation call at import time: pytest collection must be side-effect free
+# (backtest/conftest.py isolates a pytest session). A standalone run isolates in main().
 from core.agent_loop import AgentLoop
-from agent_system import config
+from agent_system.log_paths import thoughts_log_path
 from skills.internal.system_ops import WORKSPACE_DIR, AGENT_OUTPUT_DIR
 from colorama import init, Fore, Style
 init(autoreset=True)
-
-THOUGHTS_LOG = config.THOUGHTS_LOG_PATH
 
 
 # ==========================================================
 # THOUGHTS.LOG SLICING — attach the exact audit trail for each test
 # ==========================================================
 def _log_line_count() -> int:
-    if not THOUGHTS_LOG.exists():
+    log_file = thoughts_log_path()
+    if not log_file.exists():
         return 0
-    with open(THOUGHTS_LOG, encoding="utf-8", errors="ignore") as f:
+    with open(log_file, encoding="utf-8", errors="ignore") as f:
         return sum(1 for _ in f)
 
 
 def _log_slice(start_line: int) -> str:
-    if not THOUGHTS_LOG.exists():
+    log_file = thoughts_log_path()
+    if not log_file.exists():
         return ""
-    with open(THOUGHTS_LOG, encoding="utf-8", errors="ignore") as f:
+    with open(log_file, encoding="utf-8", errors="ignore") as f:
         lines = f.readlines()
     return "".join(lines[start_line:])
 
@@ -307,6 +307,7 @@ def setup():
 # MAIN
 # ==========================================================
 def main():
+    _isolate_logs()
     header("CIEL HARD & SPECIAL TESTS — Bug-Visibility Edition")
     ciel = setup()
     results = []
