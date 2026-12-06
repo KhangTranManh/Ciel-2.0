@@ -198,7 +198,8 @@ def process_turn(self, user_input: str) -> str:
                 "• agent_output/my_script.py\n"
                 "Or any other path inside those folders.")
 
-    # RAG RECALL: Search long-term memory for relevant past context
+    # Long-term memory recall. The legacy collection answers only when it is opted in;
+    # the KnowledgeIndex is the default and never falls back to it when unavailable.
     from agent_system import config as _cfg
     if _cfg.LEGACY_RAG_ENABLED:
         recalled = rag_manager.search_similar(user_input)

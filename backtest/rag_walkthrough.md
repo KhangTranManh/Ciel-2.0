@@ -1,5 +1,11 @@
 # Ciel 2.0 — Hybrid Memory (RAG) Walkthrough
 
+> **Historical: the legacy path.** This walkthrough describes `core/rag_manager.py`, the
+> raw-conversation RAG that chat recall used before the KnowledgeIndex became the
+> default. It is off by default and returns only through the two-variable rollback
+> (`KNOWLEDGE_INDEX_ENABLED=false`, `LEGACY_RAG_ENABLED=true`). The current memory flow
+> is in `instructionAI/data_pipeline.md`.
+
 ## How the Hybrid Memory System Works
 
 Ciel has **two types of memory** that work together:

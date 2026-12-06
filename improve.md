@@ -485,9 +485,16 @@ related 0.42–0.60, unrelated ≤0.27), relative margin 0.08, fetch 12, return 
       `recall_past_actions` / `search_my_documents` in `skills/internal/knowledge_ops.py`
       (history-only note on time-sensitive queries). Test: `backtest/test_action_log.py`.
 - [ ] Step C (remaining): doc sync job over allow-listed folders only.
-- [x] Step D (switch): `LEGACY_RAG_ENABLED` (default true) gates old recall and
-      archiving; old collection stays on disk for rollback. To switch over set
-      `KNOWLEDGE_INDEX_ENABLED=true` and `LEGACY_RAG_ENABLED=false` in `.env`.
+- [x] Step D (switch): `LEGACY_RAG_ENABLED` gates old recall and archiving; the old
+      collection stays on disk for rollback. Source default since T1:
+      `KNOWLEDGE_INDEX_ENABLED=true` and `LEGACY_RAG_ENABLED=false`.
+- [x] T1 (2026-12-07, default path): both source defaults switched, each flag keeps its
+      environment override, and the rollback is both variables together. The index
+      fails soft when its optional stack cannot start: one latched warning, empty
+      recall, archiving skipped, the turn continues, never a legacy fallback.
+      `scripts/backfill_knowledge_index.py` migrates the legacy archive (dry run by
+      default, `--apply` to write, counts only, stable `lg-` identities, resumable).
+      Coverage: `test_recall_default` 20/20, `test_backfill_knowledge_index` 13/13.
 - [ ] Step B/E: calibrate thresholds once the index holds real data; update docs.
 
 ### Feature — **Inbound file/ảnh (Telegram) → hiểu path → phân tích → (HTML / Telegram)** — **PHASES 0–1 DONE**
@@ -805,6 +812,7 @@ All checked → **Level B** → personal agent trustworthy for daily use.
 | 2026-10-02 | P1.2 + P1.3 | — | `test_proactive` 149/149; `test_user_model` 108/108; VPS log review | **PASS** | See P1.2/P1.3 evidence above. |
 | 2026-10-08 | One-container deployment + dashboard | — | `api_server` 26/26; unit 13/13; Flutter analyze clean, 28/28 tests; compose config (with/without tunnel); served-build smoke in headless Chrome; VPS build/health 2026-10-28 | **PASS (deployed)** | `main_api.py` serves the Flutter web build at `/` (public static, API still token-gated by routing) and runs Telegram in-process (`CIEL_API_TELEGRAM`), so one process owns `ciel_data/`. `AgentLoop` turn lock; approvals per WebSocket connection (`api/confirm.py`). Multi-stage Dockerfile (Flutter 3.35.4 → Python), single `docker/docker-compose.yml` with `cloudflared` (profile `tunnel`), port 8000 on loopback. Replaces `docker-compose.api.yml`/`.telegram.yml`. VPS smoke: dashboard 200, `/health` ready, auth gate 401, Telegram online, 0 restart/OOM. |
 | 2026-10-28 | VPS audit reliability fixes | Brain + Worker | focused: outbound 71/71, quality 59/59, plan 12/12; unit 13/13 suites (648/648); VPS health/syntax/startup smoke | **PASS (deployed)** | Provider timeouts finish honestly; route logs normalize recoverable JSON; all multi-tool branches keep raw evidence until one final synthesis; deterministic failures skip argument healing; empty/failed references stop dependents; shared-client Gmail reads are sequential. Deployed in the one-container runtime. Gmail OAuth independently returned `invalid_grant` on restart and needs a browser-authorized replacement token. |
+| 2026-12-07 | T1: chat recall to KnowledgeIndex | Brain + Worker (fakes only) | new `recall_default` 20/20 and `knowledge_index_backfill` 13/13; `knowledge_index` 13/13, `action_log` 7/7, `rag_warmup` 6/6, `run_harness` 59/59; `memory_recall` 2/2 (index side SKIP: multilingual model not cached, nothing downloaded); unit gate **33/34** | **PASS** (34 suites; 1 pre-existing time-window flake) | Source defaults are now `KNOWLEDGE_INDEX_ENABLED=true`, `LEGACY_RAG_ENABLED=false`; rollback is both variables together. The legacy warmup reads the same flag, so default startup no longer opens `ciel_data/vector_memory/` or loads the English model. Index startup fails soft: one latched warning, empty recall, archiving skipped, never a legacy fallback; it warms in the background at startup. `scripts/backfill_knowledge_index.py` migrates the legacy archive: dry run by default, `--apply` to write, counts only, legacy directory read through a temporary copy, stable `lg-` identities, resumable. The unit runner gives every suite a private `KNOWLEDGE_INDEX_DIR` and keeps ChromaDB telemetry off. `telegram_quick_commands` (27/28) fails on unmodified HEAD in the same window: the test dates its weekly task by UTC while `/today` renders in the planner timezone; it is 28/28 with `PLANNER_TIMEZONE=UTC`. Offline only: no live suite, no VPS, not deployed. |
 
 ---
 
@@ -856,6 +864,8 @@ for ownership, rollout, boundaries and commands.
 | plan_validation | unit | `backtest.test_plan_validation` |
 | prompt_harness | unit | `backtest.test_prompt_harness` |
 | run_harness | unit | `backtest.test_run_harness` |
+| recall_default | unit | `backtest.test_recall_default` |
+| knowledge_index_backfill | unit | `backtest.test_backfill_knowledge_index` |
 | reminders | unit | `backtest.test_reminders` |
 | api_auth | unit | `backtest.test_api_auth` |
 | api_server | unit | `backtest.test_api_server` |

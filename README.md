@@ -32,6 +32,8 @@ both are disabled by default and reuse one of the two standard model identities.
 - Headless image analysis supports sandboxed uploads and explicitly selected image
   assets inside the active repository through a bounded read-only resolver.
 - Telegram, CLI, and remote API clients share the same `CielCore` runtime.
+- Long-term memory: chat recall and archiving run on the KnowledgeIndex by default; the
+  legacy RAG collection is retired and kept on disk for rollback.
 
 The living roadmap and evidence are maintained in [improve.md](improve.md). Stable
 engineering rules live in [instructionAI/SKILL.md](instructionAI/SKILL.md).
@@ -65,7 +67,7 @@ and notification cooldowns.
 | Plan safety | `core/plan_validation.py`, `core/permissions.py` |
 | Context and follow-ups | `core/context.py`, `core/active_subject.py` |
 | Image-file analysis | `skills/internal/image_file_ops.py` with bounded read-only path resolution |
-| Memory | ChromaDB RAG, `facts.json`, `user_model.json` |
+| Memory | KnowledgeIndex chat recall (`core/chat_recall.py`), `facts.json`, `user_model.json`; legacy ChromaDB RAG kept for rollback |
 | Proactivity | `core/triggers.py`, `core/notifier.py`, `core/proactive_setup.py` |
 | Planning and reminders | `core/planner_store.py`, `core/planner_triggers.py`, `core/reminder_triggers.py` |
 | Prompt improvement harness | `scripts/prompt_harness.py`, `scripts/harness/` |
@@ -80,8 +82,9 @@ and notification cooldowns.
 - Optional Google OAuth credentials for Gmail
 - Optional Telegram bot token and numeric chat ID for Telegram mode
 
-Long-term RAG uses ChromaDB, sentence-transformers, and PyTorch. If that stack cannot
-initialize, Ciel disables RAG rather than taking down the assistant.
+Long-term memory uses ChromaDB, sentence-transformers, and PyTorch with a multilingual
+embedding model. If that stack cannot start, Ciel answers without long-term recall and
+says so once in the log, rather than taking down the assistant.
 
 ## Installation
 
@@ -274,6 +277,40 @@ updating, or deleting an event always uses the ordinary confirmation and unatten
 deferral rules. Daily Brief enrichment includes only bounded event title/time metadata,
 never descriptions, attendees, or attachments.
 
+## Memory
+
+Chat recall and archiving use the **KnowledgeIndex** by default. Turns that fall out of
+the live window and short records of what Ciel did are stored in
+`ciel_data/knowledge_index/` and recalled with a multilingual embedding model. Every
+hit is dated and marked stale when old; none of it is evidence of current state.
+
+```dotenv
+# Source defaults; set them only to change them.
+KNOWLEDGE_INDEX_ENABLED=true
+LEGACY_RAG_ENABLED=false
+```
+
+`LEGACY_RAG_ENABLED` is the older raw-conversation RAG in `ciel_data/vector_memory/`.
+It is off by default: nothing is recalled from that collection and nothing new is
+written to it, while the collection itself stays on disk. Rolling back takes both
+variables in the same direction, `KNOWLEDGE_INDEX_ENABLED=false` and
+`LEGACY_RAG_ENABLED=true`. Setting only one turns both paths on, with the legacy
+collection answering recall.
+
+The vector store and embedding model are optional. When they cannot start, Ciel answers
+without long-term recall, prints one warning, and never falls back to the legacy
+collection; a restart tries again. A fresh container has no cached embedding model, so
+its first start downloads one.
+
+To bring exchanges already archived in the legacy collection into the index, run the
+one-off migration with Ciel stopped. It reports counts only and writes nothing until
+`--apply` is given. A rerun adds nothing, and a run that stopped part-way resumes.
+
+```bash
+python scripts/backfill_knowledge_index.py           # dry run: counts only
+python scripts/backfill_knowledge_index.py --apply   # write
+```
+
 ## Safety model
 
 - `SAFETY_OPEN` controls Brain content filtering only.
@@ -365,6 +402,12 @@ python -m backtest.test_native_calendar
 # Headless/project image path bounds and provider handling
 python -m unittest backtest.test_image_file
 
+# Default chat memory path: flags, rollback, fail-soft index startup
+python -m unittest backtest.test_recall_default
+
+# Legacy chat archive -> KnowledgeIndex migration
+python -m unittest backtest.test_backfill_knowledge_index
+
 # Focused safety and routing suites
 python -m backtest.test_quality_guards
 python -m backtest.test_plan_validation
@@ -415,7 +458,7 @@ agent_system/       Model configuration, prompts, and model clients
 core/               Runtime orchestration and deterministic capability tiers
 api/                main_api.py building blocks: WebSocket approvals
 skills/             Auto-discovered tool packs
-ciel_data/          Persistent private state, RAG, logs, planner database
+ciel_data/          Persistent private state, logs, knowledge index, planner database
 ciel_workspace/     Sandboxed working files and immediate todos
 agent_output/       Generated reports and deliverables
 backtest/           Maintained regression and integration suites

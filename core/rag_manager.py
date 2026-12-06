@@ -15,11 +15,14 @@ Design Decisions:
     it degrades gracefully — CielCore still works with JSON-only memory.
   - Each stored document is a single conversation turn (user + assistant pair).
   - Metadata includes timestamps for future cleanup/expiry features.
+
+Legacy. Chat recall moved to core/chat_recall.py (the KnowledgeIndex) and this path is
+off by default; set LEGACY_RAG_ENABLED=true to opt back in. The collection is left on
+disk untouched either way.
 """
 
 import datetime
 import html
-import os
 import re
 import threading
 from pathlib import Path
@@ -124,15 +127,22 @@ def _ensure_initialized():
     return _available
 
 
+def _legacy_enabled() -> bool:
+    """The turn path's flag: the source default plus the ``LEGACY_RAG_ENABLED`` override."""
+    from agent_system import config
+
+    return bool(getattr(config, "LEGACY_RAG_ENABLED", False))
+
+
 def warmup() -> bool:
     """Load the optional RAG stack in the background before its first real use.
 
-    The legacy RAG flag also prevents startup work: when the compatibility path is
-    disabled, its collection and embedding model must stay unloaded.
+    Returns False at once unless the legacy path is opted in. While it is disabled its
+    collection and its embedding model must stay unloaded and its directory unopened.
     """
     global _warmed_up
 
-    if os.getenv("LEGACY_RAG_ENABLED", "true").lower() not in ("true", "1", "yes"):
+    if not _legacy_enabled():
         return False
     with _initialization_lock:
         if _warmed_up:
@@ -150,9 +160,11 @@ def warmup() -> bool:
 
 
 def start_background_warmup():
-    """Start one daemon warmup thread and return it without blocking startup."""
+    """Start one daemon warmup thread and return it, or None when the legacy path is off."""
     global _background_warmup_thread
 
+    if not _legacy_enabled():
+        return None
     with _initialization_lock:
         if _background_warmup_thread is not None:
             return _background_warmup_thread

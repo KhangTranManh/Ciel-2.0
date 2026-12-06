@@ -55,7 +55,9 @@ core/
   planner_triggers.py          Monthly/weekly notification generation
   reminder_triggers.py         Due-reminder notification and delivery closure
   user_model.py                Bounded, secret-rejecting learned profile
-  rag_manager.py               Long-term RAG storage and recall
+  knowledge_index.py           Dated docs/action/chat retrieval; optional stack fails soft
+  chat_recall.py               Archived-chat recall and archiving over the KnowledgeIndex
+  rag_manager.py               Legacy raw-conversation RAG; opt-in only (LEGACY_RAG_ENABLED=true)
   telegram_interface.py        Allow-list, uploads, confirmation, cancellation
   scheduler.py                 Background poll loop and legacy clock tasks
 
@@ -69,7 +71,7 @@ skills/
   external/*_ops.py            Gmail, Telegram, web, trading, GitHub tools
   external/calendar_ops.py     Separate Calendar reads and confirmed mutations
 
-ciel_data/                     Private persistent state, logs, RAG, planner DB
+ciel_data/                     Private persistent state, logs, memory index, planner DB
 ciel_workspace/                Sandboxed working files and immediate todos
 agent_output/                  Generated deliverables
 backtest/                      Maintained regression and integration suites
@@ -101,7 +103,7 @@ flowchart TD
     EXEC --> WORKER[Worker]
     WORKER --> OUTPUT[Final response]
     OUTPUT --> SUBJECT
-    OUTPUT --> MEMORY[Chat history / RAG / user model]
+    OUTPUT --> MEMORY[Chat history / KnowledgeIndex / user model]
 
     SCHED[Scheduler] --> TRIG[TriggerEngine]
     TRIG --> NOTIFY[Notifier]
@@ -124,7 +126,8 @@ the shared conversation/tool behavior in both modes.
 
 1. The entry point receives one user message and marks the user as present.
 2. `CielCore.process()` clears per-turn cancellation and outbound-delivery state.
-3. Recent RAG recall, user-model traits, working-directory facts, and language hints
+3. Long-term memory recall (the KnowledgeIndex by default; the legacy collection only
+   when opted in), user-model traits, working-directory facts, and language hints
    enter `ContextAssembler` as separate prioritized blocks.
 4. `ActiveSubject.begin_turn()` contributes one compact topic snapshot to the Brain.
    Recent raw turns are deliberately excluded from routing.
@@ -208,7 +211,7 @@ different argument set or an unattended task.
 ### Tier 4 — context discipline
 
 `ContextAssembler` accepts named blocks with priority and token estimates. Whole blocks
-drop when the budget is exceeded. RAG recall is separately capped at its source.
+drop when the budget is exceeded. Memory recall is separately capped at its source.
 
 Two narrow follow-up channels exist:
 
