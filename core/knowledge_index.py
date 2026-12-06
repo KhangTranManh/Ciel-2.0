@@ -108,16 +108,20 @@ class KnowledgeIndexUnavailable(RuntimeError):
 
 
 def _report_unavailable(key: str, exc: Exception) -> KnowledgeIndexUnavailable:
-    """Latch a failed startup and print it once. Recall stays empty until restart."""
+    """Latch a failed startup and print it once. Recall stays empty until restart.
+
+    Only the exception's type is kept. Its message can carry a model-cache path, a URL
+    with a token, or store details, and it reaches tool results and the log otherwise.
+    """
     first = key not in _UNAVAILABLE
-    detail = " ".join(str(exc).split())[:200]
-    _UNAVAILABLE[key] = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+    reason = type(exc).__name__
+    _UNAVAILABLE[key] = reason
     if first:
         print(redact_secrets(
             "[Ciel Warning] KnowledgeIndex unavailable — chat recall and action history "
-            f"are off until restart: {_UNAVAILABLE[key]}"
+            f"are off until restart ({reason})"
         ))
-    return KnowledgeIndexUnavailable(_UNAVAILABLE[key])
+    return KnowledgeIndexUnavailable(reason)
 
 
 def stored_ids(collection, idents: list[str]) -> set[str]:
@@ -233,6 +237,11 @@ class KnowledgeIndex:
         )
 
     def _collection(self, name: str):
+        # The latch outranks an already open collection: a warmup probe can fail after
+        # the chat collection was cached, and a collection whose model could not embed
+        # must not keep answering.
+        if str(self.db_dir) in _UNAVAILABLE:
+            raise KnowledgeIndexUnavailable(_UNAVAILABLE[str(self.db_dir)])
         if name in self._cols:
             return self._cols[name]
         key = str(self.db_dir)

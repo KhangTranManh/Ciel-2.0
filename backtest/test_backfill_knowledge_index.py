@@ -257,12 +257,106 @@ class BackfillTests(unittest.TestCase):
                 patch.object(backfill, "BATCH_SIZE", 2):
             died = self.run_backfill(apply=True, index=target)
         self.assertEqual((died.archived, died.remaining), (2, 3))
-        self.assertEqual(died.error, "RuntimeError: connection lost")
+        self.assertEqual((died.error, died.error_type),
+                         (backfill.WRITE_FAILED, "RuntimeError"))
         self.assertEqual(calls, [2, 2])
 
         resumed = self.run_backfill(apply=True, index=target)
         self.assertEqual((resumed.already, resumed.archived, resumed.remaining, resumed.error), (2, 3, 0, ""))
         self.assertEqual(len(target.rows()), 5)
+
+    # ---- diagnostics carry no path, source text, or exception payload ----------
+    def test_a_failure_reports_a_fixed_status_and_never_a_path_text_or_payload(self):
+        path_canary = str(self.root / "models--paraphrase")
+        text_canary = "NỘI DUNG GỐC KHÔNG ĐƯỢC IN RA"
+        payload = f"OSError 13 at {path_canary}: {text_canary} key=Zx9QwErTyUiOpAsDfGh"
+        self.legacy.add(f"Human: hỏi | Ai: {text_canary}", T0)
+        target = self.target()
+        real = target.stored_ids
+
+        def refuse(kind, idents):
+            raise RuntimeError(payload)
+
+        with patch.object(target, "stored_ids", side_effect=refuse), \
+                patch.object(backfill, "KnowledgeIndex", lambda path: target), \
+                redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            code = backfill.main(["--legacy-dir", str(self.legacy_path),
+                                  "--index-dir", str(self.index_dir), "--apply"])
+
+        shown = out.getvalue() + err.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn(backfill.WRITE_FAILED, out.getvalue())
+        self.assertIn("RuntimeError", out.getvalue())
+        for leak in (path_canary, str(self.root), "models--paraphrase", text_canary,
+                     "NỘI DUNG GỐC", "Zx9QwErTyUiOpAsDfGh", "OSError 13", "Traceback"):
+            self.assertNotIn(leak, shown, shown)
+
+    def test_an_interrupted_apply_exits_nonzero_and_resumes(self):
+        for i in range(5):
+            self.legacy.add(f"Human: câu hỏi số {i} | Ai: câu trả lời số {i}", T0 + i * MINUTE)
+        target = self.target()
+        real = backfill.chat_recall.archive
+        calls = []
+
+        def interrupted_on_the_second_batch(items, **kwargs):
+            calls.append(len(items))
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return real(items, **kwargs)
+
+        args = ["--legacy-dir", str(self.legacy_path), "--index-dir", str(self.index_dir), "--apply"]
+        with patch.object(backfill.chat_recall, "archive", side_effect=interrupted_on_the_second_batch), \
+                patch.object(backfill, "KnowledgeIndex", lambda path: target), \
+                patch.object(backfill, "BATCH_SIZE", 2), redirect_stdout(StringIO()) as out:
+            code = backfill.main(args)
+
+        self.assertEqual(code, 1)
+        self.assertIn(backfill.INTERRUPTED, out.getvalue())
+        self.assertIn("Archived:             2", out.getvalue())
+        self.assertNotIn("Status:               OK", out.getvalue())
+        self.assertEqual(len(target.rows()), 2)
+
+        with patch.object(backfill, "KnowledgeIndex", lambda path: target), \
+                redirect_stdout(StringIO()) as out:
+            self.assertEqual(backfill.main(args), 0)
+        self.assertEqual(len(target.rows()), 5)
+        self.assertIn("Status:               OK", out.getvalue())
+
+    # ---- nothing to migrate opens nothing -------------------------------------
+    def test_an_apply_with_no_paired_exchange_opens_no_target_and_makes_no_directory(self):
+        self.legacy.add("Ai: câu trả lời mồ côi", T0)  # a record, but nothing that migrates
+        refused = patch.object(backfill, "KnowledgeIndex",
+                               side_effect=AssertionError("the destination model was loaded"))
+        args = ["--legacy-dir", str(self.legacy_path), "--index-dir", str(self.index_dir)]
+
+        with refused as opened, redirect_stdout(StringIO()) as out:
+            self.assertEqual(backfill.main(args + ["--apply"]), 0)
+
+        opened.assert_not_called()
+        self.assertFalse(self.index_dir.exists(), "an apply with nothing to migrate made a target")
+        self.assertIn("Status:               OK", out.getvalue())
+        self.assertIn("Archived:             0", out.getvalue())
+
+    # ---- a target the script opened itself is always closed -------------------
+    def test_an_owned_target_is_closed_after_success_and_after_failure(self):
+        self.legacy.add("Human: câu hỏi | Ai: câu trả lời", T0)
+        opened = []
+
+        def build(path):
+            opened.append(SpyIndex(path))
+            return opened[-1]
+
+        args = ["--legacy-dir", str(self.legacy_path), "--index-dir", str(self.index_dir), "--apply"]
+        with patch.object(backfill, "KnowledgeIndex", build), redirect_stdout(StringIO()):
+            self.assertEqual(backfill.main(args), 0)
+            # The failure is raised where the script reads the index back on its own thread.
+            with patch.object(SpyIndex, "stored_ids", side_effect=OSError(28, "disk full")):
+                self.assertEqual(backfill.main(args), 1)
+        self.addCleanup(lambda: [index.close() for index in opened])
+
+        self.assertEqual(len(opened), 2)
+        self.assertEqual([index._client for index in opened], [None, None],
+                         "an index the script opened was left holding the directory")
 
     # ---- the legacy store is only read ---------------------------------------
     def test_the_legacy_store_is_only_ever_opened_as_a_temporary_copy(self):
@@ -293,6 +387,30 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(files_under(self.legacy_path), before)
 
     # ---- temporary copies are removed -------------------------------------------
+    def test_the_copy_is_removed_even_when_a_collection_cannot_be_opened(self):
+        self.legacy.add("Human: câu hỏi | Ai: trả lời", T0)
+        self.target()
+        self.run_backfill(apply=True, index=self.index)  # the index now exists to be copied
+        for refusal in (RuntimeError("collection schema is unreadable"), KeyboardInterrupt):
+            with self.subTest(refusal=type(refusal).__name__), \
+                    patch.object(backfill, "_open_collection", side_effect=refusal), \
+                    patch.object(backfill.time, "sleep", lambda seconds: None), \
+                    redirect_stdout(StringIO()):
+                self.run_backfill()  # the legacy copy
+                self.run_backfill()  # and the index copy, for "already present"
+        self.assertEqual(temp_copies(), self.copies)
+
+    def test_the_copy_is_removed_even_when_the_temporary_client_cannot_start(self):
+        self.legacy.add("Human: câu hỏi | Ai: trả lời", T0)
+        with patch("chromadb.PersistentClient", side_effect=RuntimeError("cannot start")), \
+                patch.object(backfill.time, "sleep", lambda seconds: None), \
+                redirect_stdout(StringIO()):
+            counts = self.run_backfill()
+        backfill._retry_stranded()
+
+        self.assertEqual((counts.error, counts.error_type), (backfill.READ_FAILED, "RuntimeError"))
+        self.assertEqual(temp_copies(), self.copies)
+
     def test_a_copy_whose_file_is_briefly_still_held_is_removed_anyway(self):
         # Windows can keep a just-closed database file locked for a moment.
         self.legacy.add("Human: câu hỏi | Ai: trả lời", T0)
@@ -314,20 +432,31 @@ class BackfillTests(unittest.TestCase):
         self.assertNotIn("could not remove", out.getvalue())
         self.assertEqual(temp_copies(), self.copies)
 
-    def test_a_copy_that_cannot_be_removed_is_reported_with_its_location_and_the_run_still_counts(self):
+    def test_a_copy_that_cannot_be_removed_fails_the_run_without_naming_its_location(self):
         self.legacy.add("Human: câu hỏi | Ai: trả lời", T0)
         real_rmtree = shutil.rmtree
+        args = ["--legacy-dir", str(self.legacy_path), "--index-dir", str(self.index_dir)]
         with patch.object(backfill.shutil, "rmtree", side_effect=PermissionError(13, "locked")), \
                 patch.object(backfill.time, "sleep", lambda seconds: None), \
-                redirect_stdout(StringIO()) as out:
-            counts = self.run_backfill()
+                redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            counts = backfill.backfill(legacy_dir=self.legacy_path, index_dir=self.index_dir)
+            code = backfill.main(args)
         leftovers = [Path(path) for path in temp_copies() - self.copies]
         for leftover in leftovers:
             real_rmtree(leftover)
+        backfill._STRANDED.clear()
 
-        self.assertEqual((counts.records, counts.paired, counts.remaining, counts.error), (1, 1, 1, ""))
-        self.assertEqual(out.getvalue().count("could not remove its temporary copy"), 1)
-        self.assertTrue(all(str(leftover) in out.getvalue() for leftover in leftovers), out.getvalue())
+        # The counts are still reported, but the run is a failure: the copy holds the
+        # archive and nobody has removed it.
+        self.assertEqual((counts.records, counts.paired, counts.remaining, counts.cleanup_failures),
+                         (1, 1, 1, 1))
+        self.assertEqual(counts.error, backfill.CLEANUP_FAILED)
+        self.assertEqual(len(leftovers), 2)  # one per call
+        self.assertEqual(code, 1)
+        self.assertIn(backfill.CLEANUP_FAILED, out.getvalue())
+        self.assertIn("1", out.getvalue().split("Temporary copies left behind:")[1].split("\n")[0])
+        self.assertNotIn(str(leftovers[0]), out.getvalue() + err.getvalue())
+        self.assertNotIn(str(self.root), out.getvalue() + err.getvalue())
 
     # ---- existing data -------------------------------------------------------
     def test_existing_index_rows_and_the_legacy_store_are_left_alone(self):
@@ -401,14 +530,26 @@ class BackfillTests(unittest.TestCase):
 
     def test_a_missing_or_shared_source_directory_is_an_error_not_a_silent_zero(self):
         missing = backfill.backfill(legacy_dir=self.root / "elsewhere", index_dir=self.index_dir)
-        self.assertTrue(missing.error.startswith("FileNotFoundError"), missing.error)
+        self.assertEqual((missing.error, missing.error_type), (backfill.READ_FAILED, "FileNotFoundError"))
         self.assertEqual((missing.records, missing.archived, missing.remaining), (0, 0, 0))
 
         shared = backfill.backfill(legacy_dir=self.legacy_path,
                                    index_dir=self.legacy_path / "knowledge_index", apply=True)
-        self.assertEqual(shared.error,
-                         "ValueError: the index directory and the legacy store must be separate")
+        self.assertEqual((shared.error, shared.error_type), (backfill.SETUP_FAILED, "ValueError"))
         self.assertFalse((self.legacy_path / "knowledge_index").exists())
+
+    def test_the_command_line_prints_counts_and_statuses_but_neither_directory(self):
+        self.legacy.add("Human: câu hỏi | Ai: câu trả lời", T0)
+        args = ["--legacy-dir", str(self.legacy_path), "--index-dir", str(self.index_dir)]
+
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(backfill.main(args), 0)
+        shown = out.getvalue()
+        self.assertIn("Status:               OK", shown)
+        self.assertNotIn(str(self.root), shown)
+        self.assertNotIn("vector_memory", shown)
+        self.assertNotIn("knowledge_index", shown)
+        self.assertTrue(all(line.isprintable() for line in shown.splitlines()), shown)
 
 
 if HAVE_CHROMA:

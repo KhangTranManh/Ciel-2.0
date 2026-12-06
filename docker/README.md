@@ -35,8 +35,12 @@ turns from all front ends run one at a time.
 the legacy `ciel_data/vector_memory/` collection both use them, and ChromaDB does not
 migrate a collection to a different embedding function. A CPU-only `torch` is installed
 first so the image stays around 3.5 GB instead of a ~10 GB GPU build. The image caches
-no embedding model: a fresh container downloads the multilingual model on its first
-start, and long-term recall stays empty until that succeeds.
+no embedding model. The multilingual model's files load from the Hugging Face cache when
+it already holds them and are downloaded on first use otherwise, so a fresh container
+with an empty cache downloads them on its first start. If they can be neither loaded nor
+downloaded, Ciel fails soft: it prints one warning, long-term recall stays empty, and
+the rest of Ciel runs; a restart tries again. An offline rollout therefore needs the
+model cached or preloaded inside the container first, or long-term recall stays off.
 
 ## First-time setup
 
