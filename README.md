@@ -294,8 +294,9 @@ LEGACY_RAG_ENABLED=false
 It is off by default: nothing is recalled from that collection and nothing new is
 written to it, while the collection itself stays on disk. Rolling back takes both
 variables in the same direction, `KNOWLEDGE_INDEX_ENABLED=false` and
-`LEGACY_RAG_ENABLED=true`. Setting only one turns both paths on, with the legacy
-collection answering recall.
+`LEGACY_RAG_ENABLED=true`. With the other flag left at its default,
+`KNOWLEDGE_INDEX_ENABLED=false` disables both paths. `LEGACY_RAG_ENABLED=true`
+enables both paths and gives the legacy collection precedence for recall.
 
 The vector store and embedding model are optional. The multilingual embedding model's
 files ship neither in the repository nor in the Docker image: when the local Hugging Face

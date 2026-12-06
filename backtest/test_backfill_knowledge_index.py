@@ -272,7 +272,6 @@ class BackfillTests(unittest.TestCase):
         payload = f"OSError 13 at {path_canary}: {text_canary} key=Zx9QwErTyUiOpAsDfGh"
         self.legacy.add(f"Human: hỏi | Ai: {text_canary}", T0)
         target = self.target()
-        real = target.stored_ids
 
         def refuse(kind, idents):
             raise RuntimeError(payload)
@@ -357,6 +356,43 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(len(opened), 2)
         self.assertEqual([index._client for index in opened], [None, None],
                          "an index the script opened was left holding the directory")
+
+    def test_owned_target_close_failure_preserves_readback_counts_and_write_failure(self):
+        self.legacy.add("Human: hỏi một | Ai: trả lời một", T0)
+        self.legacy.add("Human: hỏi hai | Ai: trả lời hai", T0 + MINUTE)
+        archive = backfill.chat_recall.archive
+        for fail_write in (False, True):
+            with self.subTest(fail_write=fail_write):
+                index_dir = self.root / f"close_failure_{fail_write}"
+                target = SpyIndex(index_dir)
+                close = target.close
+                self.addCleanup(close)
+
+                def close_then_fail():
+                    close()
+                    raise OSError("PRIVATE_CLOSE_PAYLOAD")
+
+                def write_batch(items, **kwargs):
+                    if fail_write and target.stored:
+                        raise RuntimeError("PRIVATE_WRITE_PAYLOAD")
+                    return archive(items, **kwargs)
+
+                args = ["--legacy-dir", str(self.legacy_path),
+                        "--index-dir", str(index_dir), "--apply"]
+                with patch.object(backfill, "KnowledgeIndex", return_value=target), \
+                        patch.object(backfill, "BATCH_SIZE", 1), \
+                        patch.object(backfill.chat_recall, "archive", side_effect=write_batch), \
+                        patch.object(target, "close", side_effect=close_then_fail), \
+                        redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                    self.assertEqual(backfill.main(args), 1)
+
+                self.assertIn(f"Archived:             {1 if fail_write else 2}", out.getvalue())
+                self.assertIn(f"Not archived:         {1 if fail_write else 0}", out.getvalue())
+                phases = (f"{backfill.WRITE_FAILED}; {backfill.CLOSE_FAILED}; RuntimeError"
+                          if fail_write else f"{backfill.CLOSE_FAILED}; OSError")
+                self.assertIn(f"Status:               FAILED  ({phases})", out.getvalue())
+                self.assertNotIn("PRIVATE_", out.getvalue() + err.getvalue())
+                self.assertIsNone(target._client)
 
     # ---- the legacy store is only read ---------------------------------------
     def test_the_legacy_store_is_only_ever_opened_as_a_temporary_copy(self):
@@ -550,6 +586,22 @@ class BackfillTests(unittest.TestCase):
         self.assertNotIn("vector_memory", shown)
         self.assertNotIn("knowledge_index", shown)
         self.assertTrue(all(line.isprintable() for line in shown.splitlines()), shown)
+
+    def test_config_failure_is_sanitized_with_default_or_explicit_paths(self):
+        payload = f"SYNTHETIC_CFG_MARKER at {self.root}"
+        explicit = ["--legacy-dir", str(self.legacy_path), "--index-dir", str(self.index_dir)]
+        for paths in ([], explicit):
+            with self.subTest(explicit_paths=bool(paths)), \
+                    patch.object(backfill, "default_dirs", side_effect=ValueError(payload)), \
+                    patch.object(backfill, "backfill") as migrate, \
+                    redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                self.assertEqual(backfill.main(paths), 1)
+                migrate.assert_not_called()
+                self.assertIn("Legacy chat records:  0", out.getvalue())
+                self.assertIn("Status:               FAILED  (setup failed; ValueError)", out.getvalue())
+                self.assertNotIn("SYNTHETIC_CFG_MARKER", out.getvalue() + err.getvalue())
+                self.assertNotIn(str(self.root), out.getvalue() + err.getvalue())
+                self.assertNotIn("Traceback", out.getvalue() + err.getvalue())
 
 
 if HAVE_CHROMA:

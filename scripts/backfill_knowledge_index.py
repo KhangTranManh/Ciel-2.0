@@ -104,7 +104,7 @@ class Counts:
         from the archive, so none of it is reported.
         """
         self.error = f"{self.error}; {status}" if self.error else status
-        if exc is not None:
+        if exc is not None and not self.error_type:
             self.error_type = type(exc).__name__
 
 
@@ -112,6 +112,7 @@ class Counts:
 SETUP_FAILED = "setup failed"
 READ_FAILED = "reading the legacy store failed"
 WRITE_FAILED = "writing the index failed"
+CLOSE_FAILED = "closing the index failed"
 INTERRUPTED = "interrupted"
 CLEANUP_FAILED = "a temporary copy could not be removed"
 
@@ -278,14 +279,6 @@ def _archive(target, pairs: list[LegacyPair], counts: Counts) -> None:
         counts.archived += len(target.stored_ids("chat", [p.ident for p in batch]))
 
 
-def _close(target) -> None:
-    """Release an index this script opened, without letting that mask the real outcome."""
-    try:
-        target.close()
-    except Exception:
-        pass
-
-
 def backfill(*, legacy_dir: Path, index_dir: Path, apply: bool = False, index=None) -> Counts:
     """Count what would migrate and, with ``apply``, write it. Never raises.
 
@@ -295,10 +288,10 @@ def backfill(*, legacy_dir: Path, index_dir: Path, apply: bool = False, index=No
     destination embedding model is never loaded.
     """
     counts = Counts()
-    legacy_dir, index_dir = Path(legacy_dir), Path(index_dir)
-    pairs: list[LegacyPair] = []
+    target = None
     phase = SETUP_FAILED
     try:
+        legacy_dir, index_dir = Path(legacy_dir), Path(index_dir)
         if _overlaps(legacy_dir, index_dir):
             raise ValueError("the index directory and the legacy store must be separate")
         phase = READ_FAILED
@@ -310,13 +303,9 @@ def backfill(*, legacy_dir: Path, index_dir: Path, apply: bool = False, index=No
         phase = WRITE_FAILED
         if apply and pairs:
             target = index if index is not None else KnowledgeIndex(index_dir)
-            try:
-                present = target.stored_ids("chat", idents)
-                counts.already = len(present)
-                _archive(target, [p for p in pairs if p.ident not in present], counts)
-            finally:
-                if index is None:
-                    _close(target)
+            present = target.stored_ids("chat", idents)
+            counts.already = len(present)
+            _archive(target, [p for p in pairs if p.ident not in present], counts)
         elif not apply:
             present = _already_present(index_dir, idents, counts)
             counts.already = len(present)
@@ -324,6 +313,12 @@ def backfill(*, legacy_dir: Path, index_dir: Path, apply: bool = False, index=No
         counts.failed(INTERRUPTED)
     except Exception as exc:
         counts.failed(phase, exc)
+    finally:
+        if target is not None and index is None:
+            try:
+                target.close()
+            except (Exception, KeyboardInterrupt) as exc:
+                counts.failed(CLOSE_FAILED, exc)
     if counts.cleanup_failures:
         counts.failed(CLEANUP_FAILED)
     counts.remaining = counts.paired - counts.already - counts.archived
@@ -383,10 +378,20 @@ def main(argv: list[str] | None = None) -> int:
                       help="Only report counts. This is the default. Run it with Ciel stopped.")
     args = parser.parse_args(argv)
 
-    default_legacy, default_index = default_dirs()
-    legacy_dir = args.legacy_dir or default_legacy
-    index_dir = args.index_dir or default_index
-    counts = backfill(legacy_dir=legacy_dir, index_dir=index_dir, apply=args.apply)
+    try:
+        default_legacy, default_index = default_dirs()
+    except KeyboardInterrupt:
+        counts = Counts()
+        counts.failed(INTERRUPTED)
+    except Exception as exc:
+        counts = Counts()
+        counts.failed(SETUP_FAILED, exc)
+    else:
+        counts = backfill(
+            legacy_dir=args.legacy_dir or default_legacy,
+            index_dir=args.index_dir or default_index,
+            apply=args.apply,
+        )
     report(counts, apply=args.apply)
     if not args.apply and not counts.error:
         print("DRY RUN: nothing was written." +
