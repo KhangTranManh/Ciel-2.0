@@ -222,6 +222,12 @@ SUITES: list[Suite] = [
         "Wave-1 shell, sender binding, API bind, and secret-redaction regressions",
     ),
     Suite(
+        "adversarial",
+        "backtest.test_adversarial",
+        "unit",
+        "Scripted-model injection, confirmation, unattended, path and shell negatives (fake tools, 0 network)",
+    ),
+    Suite(
         "rag_warmup",
         "backtest.test_rag_warmup",
         "unit",

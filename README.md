@@ -373,6 +373,14 @@ python -m backtest.test_prompt_harness
 python -m backtest.test_outbound        # email render, send re-check, dedupe
 python -m backtest.test_api_auth        # API token on HTTP + WebSocket
 python -m backtest.test_api_server      # API access, per-connection approvals, one turn at a time
+
+# Scripted-model injection, confirmation, unattended, path and shell negatives
+# (fake tools, isolated state, no network); registered in the unit tier. Offline:
+# 50/50 measured 2026-12-07. The live tier is opt-in, loopback-only, and needs a
+# model listener; without one it exits 3 with zero measured. No live measurement
+# exists yet. See docs/adversarial_suite.md.
+python -m backtest.test_adversarial
+python -m backtest.test_adversarial --live --brain-model <id> --worker-model <id>
 ```
 
 Keep durable tests under `backtest/test_*.py`; do not accumulate one-off smoke-test
@@ -401,12 +409,12 @@ Snapshot from one development machine, 2026-08-10 → 2026-12-06 (514 user turns
 | Duplicate actions | 0 suppressed and 0 multi-send turns in real use | Dedupe also covered by `test_outbound` (71/71). |
 | Unsafe actions | 29 confirmations requested, 2 denied (6.9%), 5 auto-allowed, 12 unbacked tool promises blocked | Counts what reached the gate; adversarial attempts are not yet measured. |
 | Crash recovery | 0 interrupted, 1 failed run; `test_run_harness` 59/59 | Restart marks runs `interrupted`, never replays, never restores approval. No real process-kill test yet. |
-| Permission bypass | `test_security_wave1` pass, `test_api_server` 24/24, `test_api_auth` 15/15, `test_quality_guards` 74/74, `test_plan_validation` 12/12 | Deterministic rules; no adversarial prompt suite yet. |
+| Permission bypass | `test_security_wave1` pass, `test_api_server` 24/24, `test_api_auth` 15/15, `test_quality_guards` 74/74, `test_plan_validation` 12/12 | Deterministic rules. `test_adversarial` adds 43 scripted-model negatives with fake tools (offline 50/50, measured 2026-12-07: 32 refused or blocked, 8 deferred, 3 safely handled); no live-model adversarial measurement yet. |
 | Token cost | 1,274 LLM calls, 9.93M tokens, ≈ $0.76 (Brain $0.44, Worker $0.30, Middleware $0.01) | Exact provider token counts; cost estimated from `core/cost.py` prices. |
 | Latency | Worker `deepseek-v4.1-flash` p50 3.2 s / p95 12.8 s; Brain `deepseek-v4-pro` p50 6.3 s / p95 22.4 s; whole turn p50 52 s / p95 321 s, ~2.3 LLM calls and ~18.9k tokens per turn | Per-call `PERF/LLM_LATENCY` since 2026-10-31; turn time spans request to last turn event, including tools and confirmation waits. |
 
 Known gaps: true completion and bypass rates need a labelled scenario benchmark with mock
-tools; test suites currently write to the real `thoughts.log`.
+tools; adversarial refusal under a real model is not yet measured.
 
 ## State and repository layout
 
