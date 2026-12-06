@@ -35,6 +35,7 @@ stack costs memory, never the turn, and nothing falls back to the legacy collect
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import threading
 import time
@@ -101,6 +102,16 @@ _INIT_LOCK = threading.RLock()
 # request. A restart tries again.
 _UNAVAILABLE: dict[str, str] = {}
 _ID_BATCH = 512
+
+
+def _keep_embedding_log(record: logging.LogRecord) -> bool:
+    # The model loader announces its fallback before it knows whether it can load
+    # anything. Ciel reports startup failure itself with a single warning.
+    message = record.getMessage()
+    return not any(
+        message == f"No sentence-transformers model found with name {name}. Creating a new one with mean pooling."
+        for name in (EMBEDDING_MODEL, f"sentence-transformers/{EMBEDDING_MODEL}")
+    )
 
 
 class KnowledgeIndexUnavailable(RuntimeError):
@@ -224,9 +235,14 @@ class KnowledgeIndex:
         if self._embedding_fn is None:
             from chromadb.utils import embedding_functions
 
-            self._embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
-                model_name=EMBEDDING_MODEL
-            )
+            logger = logging.getLogger("sentence_transformers.SentenceTransformer")
+            logger.addFilter(_keep_embedding_log)
+            try:
+                self._embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
+                    model_name=EMBEDDING_MODEL
+                )
+            finally:
+                logger.removeFilter(_keep_embedding_log)
         if self._client is None:
             self.db_dir.mkdir(parents=True, exist_ok=True)
             self._client = chromadb.PersistentClient(path=str(self.db_dir))

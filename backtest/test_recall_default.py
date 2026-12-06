@@ -13,6 +13,7 @@ import importlib
 import io
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -377,6 +378,44 @@ class FailSoftTests(unittest.TestCase):
         thread.assert_not_called()
 
     # ---- initialization failures ----------------------------------------------
+    @unittest.skipUnless(importlib.util.find_spec("sentence_transformers"), "sentence-transformers not installed")
+    def test_empty_offline_model_cache_has_only_the_ciel_warning(self):
+        cache = str(self.root / "empty_cache")
+        env = dict(
+            os.environ,
+            HF_HOME=cache,
+            HF_HUB_CACHE=cache,
+            SENTENCE_TRANSFORMERS_HOME=cache,
+            TRANSFORMERS_CACHE=cache,
+            HF_HUB_OFFLINE="1",
+            TRANSFORMERS_OFFLINE="1",
+            HF_HUB_DISABLE_TELEMETRY="1",
+            PYTHON_DOTENV_DISABLED="1",
+            PYTHONIOENCODING="utf-8",
+            KNOWLEDGE_INDEX_ENABLED="true",
+            KNOWLEDGE_INDEX_DIR=str(self.index_dir()),
+        )
+        result = subprocess.run(
+            [
+                sys.executable, "-c",
+                "from core import chat_recall; "
+                "print('warmup:', chat_recall.warmup()); "
+                "print('empty recall:', chat_recall.recall('synthetic query') == '')",
+            ],
+            cwd=Path(__file__).resolve().parent.parent,
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("warmup: False", output)
+        self.assertIn("empty recall: True", output)
+        self.assertEqual(output.count(WARNING), 1, output)
+        self.assertNotIn("No sentence-transformers model found", output)
+        self.assertFalse(self.index_dir().exists())
+
     def test_a_store_that_cannot_open_is_reported_once_and_not_retried(self):
         embedding = self.enterContext(patch(
             "chromadb.utils.embedding_functions.SentenceTransformerEmbeddingFunction",

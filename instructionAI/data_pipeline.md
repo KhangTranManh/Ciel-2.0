@@ -132,13 +132,13 @@ cached or preloaded first or recall stays empty.
 
 `scripts/backfill_knowledge_index.py` is the one-off migration of the legacy archive
 into the chat collection. It is a dry run unless `--apply` is given and reports counts
-only; a failure, an interrupted apply, or pairs left unarchived exits nonzero, and the
-diagnostics are fixed status words plus an exception type, never a path, archived text,
-or an exception message. Run it with Ciel stopped, for the dry run as for an apply:
-the legacy directory is read through a temporary copy, so nothing can touch its
-persisted state, but the copy is only as consistent as the store was while nothing was
-writing it. A copy that cannot be removed fails the run. Each source pair keeps a stable identity, `lg-` plus a hash of its
-legacy record, so a rerun adds nothing and a stopped run resumes without duplicates.
+only. A failed setup, write, or target close exits nonzero, as does an interrupted apply
+or a run that leaves pairs unarchived. The report preserves readback counts and identifies
+failure phases using fixed status words and the first exception type. Both modes read a
+temporary copy of the legacy store. Stop Ciel before running either mode so that the
+copy reflects a consistent state. A copy that cannot be removed fails the run. Each
+pair keeps a stable identity, `lg-` plus a hash of its legacy record. A rerun adds no
+duplicates and resumes an interrupted migration.
 
 ### Legacy RAG (opt-in)
 

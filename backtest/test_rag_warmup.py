@@ -10,8 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+# Support direct script invocation as well as python -m.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agent_system import config
 from core import rag_manager
