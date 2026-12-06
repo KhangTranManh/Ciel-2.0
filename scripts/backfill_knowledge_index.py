@@ -7,16 +7,23 @@ chat collection.
 
 Safe by default:
   - Dry run unless ``--apply`` is given: it reports counts and writes nothing.
-  - The legacy directory is never opened in place. It is copied to a temporary directory
-    and read from there, so no lock file, journal, or schema migration can touch it.
+  - Run it with Ciel stopped, for a dry run as much as an apply. The legacy directory is
+    never opened in place: it is copied to a temporary directory and read from there, so
+    no lock file, journal, or schema migration can touch it. The copy is only as complete
+    as the store was at that moment, so a Ciel still writing to it makes the counts, or
+    the rows an apply migrates, unreliable.
   - Every source pair keeps a stable identity, so a rerun adds nothing and a run that
     stopped part-way resumes without duplicates or gaps.
   - Only rows with those identities are written. Existing index data and the legacy
     collection are never modified or deleted.
   - It reports counts only: no archived text and no secrets.
 
-Usage, from the project root. A dry run may run while Ciel is up; ``--apply`` needs Ciel
-stopped, because one process at a time may write an index directory.
+Usage, from the project root, with Ciel stopped (stop ``ciel.service`` or the container
+first). An apply needs that because one process at a time may write an index directory;
+a dry run needs it because of the copy above. The exit status is 0 only when the run
+finished with nothing left to migrate, and 1 after any failure, an interrupted apply, or
+pairs still not archived. Output is counts and fixed status words plus an exception type:
+never a path, archived text, or an exception message.
 
     python scripts/backfill_knowledge_index.py                   # dry run
     python scripts/backfill_knowledge_index.py --dry-run          # the same, explicit
@@ -29,6 +36,7 @@ Both directories default to the ones Ciel itself uses, including the
 from __future__ import annotations
 
 import argparse
+import atexit
 import gc
 import hashlib
 import re
@@ -58,7 +66,6 @@ from core.redact import redact_secrets
 BATCH_SIZE = 64
 REMOVE_ATTEMPTS = 6  # 0.1 + 0.2 + ... + 0.5 seconds of patience with a file still held open
 IDENT_PREFIX = "lg-"  # live rows are bare hex, so a migrated row can never collide with one
-WARNING = "[backfill_knowledge_index]"
 
 # The legacy writer (CielCore._archive_to_rag) stores one exchange per record as
 # "Human: <message> | Ai: <reply>". The reply starts at the FIRST " | Ai: ", because a
@@ -86,7 +93,27 @@ class Counts:
     already: int = 0    # paired records already present in the index
     archived: int = 0   # written this run and read back
     remaining: int = 0  # paired records not confirmed in the index when the run ended
-    error: str = ""     # what stopped the run, if something did
+    error: str = ""     # fixed status words joined by "; ", empty when nothing went wrong
+    error_type: str = ""  # the exception's type name, when one ended the run
+    cleanup_failures: int = 0  # temporary copies that could not be removed
+
+    def failed(self, status: str, exc: BaseException | None = None) -> None:
+        """Record a failure by its fixed status; only the exception type is kept.
+
+        An exception message can carry a store path, a model-cache path, or text read
+        from the archive, so none of it is reported.
+        """
+        self.error = f"{self.error}; {status}" if self.error else status
+        if exc is not None:
+            self.error_type = type(exc).__name__
+
+
+# What stopped a run. Fixed words: the report cannot carry an exception payload.
+SETUP_FAILED = "setup failed"
+READ_FAILED = "reading the legacy store failed"
+WRITE_FAILED = "writing the index failed"
+INTERRUPTED = "interrupted"
+CLEANUP_FAILED = "a temporary copy could not be removed"
 
 
 def pair_ident(source_id: str, text: str) -> str:
@@ -115,12 +142,13 @@ def _archived_at(source_id: str, meta: dict | None) -> float | None:
 
 
 @contextmanager
-def _read_only(db_dir: Path):
+def _read_only(db_dir: Path, counts: Counts | None = None):
     """Open a throwaway copy of ``db_dir``; the directory itself is only ever read.
 
     ChromaDB opens a store read-write, which can leave a lock file behind or migrate an
     older schema. On a copy none of that can reach the original, and because nothing is
-    embedded here, no embedding model is loaded.
+    embedded here, no embedding model is loaded. The copy is removed on every exit, the
+    failing ones included; one that cannot be removed counts as a failure on ``counts``.
     """
     work = Path(tempfile.mkdtemp(prefix="ciel_backfill_"))
     client = None
@@ -138,22 +166,43 @@ def _read_only(db_dir: Path):
                 pass
         client = None
         gc.collect()  # nothing of ours may still hold the files open
-        _remove_copy(work)
+        if not _remove_copy(work):
+            _STRANDED.add(work)
+            if counts is not None:
+                counts.cleanup_failures += 1
 
 
-def _remove_copy(work: Path) -> None:
+def _remove_copy(work: Path) -> bool:
     """Remove a temporary copy, waiting out a file that is still being let go of.
 
-    Windows can keep a just-closed database file locked for a moment. The copy holds the
-    user's archived conversations, so leaving it behind has to be the last resort.
+    Windows can keep a just-closed database file locked for a moment, and a failure that
+    is still unwinding holds its frames, so the copy can stay held for a while. It holds
+    the user's archived conversations, so it is never abandoned: what does not go now is
+    retried before the process exits. Returns True when the directory is gone.
     """
     for attempt in range(REMOVE_ATTEMPTS):
+        if not work.exists():
+            return True
         try:
             shutil.rmtree(work)
-            return
+            return True
         except OSError:
             time.sleep(0.1 * (attempt + 1))
-    print(f"{WARNING} could not remove its temporary copy: {work}")
+    return False
+
+
+# Copies a failing run could not remove yet; ``_retry_stranded`` runs before the exit.
+_STRANDED: set[Path] = set()
+
+
+def _retry_stranded() -> None:
+    """A last attempt on the copies left behind, once no failure is still unwinding."""
+    for work in list(_STRANDED):
+        if _remove_copy(work):
+            _STRANDED.discard(work)
+
+
+atexit.register(_retry_stranded)
 
 
 def _collection_names(client) -> set[str]:
@@ -171,7 +220,7 @@ def _overlaps(a: Path, b: Path) -> bool:
     return a == b or a in b.parents or b in a.parents
 
 
-def read_legacy_pairs(legacy_dir: Path) -> tuple[list[LegacyPair], int, int]:
+def read_legacy_pairs(legacy_dir: Path, counts: Counts | None = None) -> tuple[list[LegacyPair], int, int]:
     """The legacy collection's paired exchanges, oldest first, plus what was excluded.
 
     Each record keeps its archive time as its date in the index. Recall shows that date,
@@ -179,7 +228,7 @@ def read_legacy_pairs(legacy_dir: Path) -> tuple[list[LegacyPair], int, int]:
     every migrated exchange looked as if it was said today.
     """
     unpaired = unrelated = 0
-    with _read_only(legacy_dir) as client:
+    with _read_only(legacy_dir, counts) as client:
         if rag_manager.COLLECTION_NAME not in _collection_names(client):
             return [], 0, 0
         data = _open_collection(client, rag_manager.COLLECTION_NAME).get(
@@ -202,11 +251,11 @@ def read_legacy_pairs(legacy_dir: Path) -> tuple[list[LegacyPair], int, int]:
     return pairs, unpaired, unrelated
 
 
-def _already_present(index_dir: Path, idents: list[str]) -> set[str]:
+def _already_present(index_dir: Path, idents: list[str], counts: Counts | None = None) -> set[str]:
     """Which pairs the index already holds, read without opening it in place."""
     if not idents or not index_dir.exists():
         return set()
-    with _read_only(index_dir) as client:
+    with _read_only(index_dir, counts) as client:
         if CHAT_COLLECTION not in _collection_names(client):
             return set()
         return stored_ids(_open_collection(client, CHAT_COLLECTION), idents)
@@ -229,44 +278,60 @@ def _archive(target, pairs: list[LegacyPair], counts: Counts) -> None:
         counts.archived += len(target.stored_ids("chat", [p.ident for p in batch]))
 
 
-def _describe(exc: BaseException) -> str:
-    """An error's type and a bounded message: enough to act on, never archived text."""
-    return redact_secrets(" ".join(f"{type(exc).__name__}: {exc}".split())[:240])
+def _close(target) -> None:
+    """Release an index this script opened, without letting that mask the real outcome."""
+    try:
+        target.close()
+    except Exception:
+        pass
 
 
 def backfill(*, legacy_dir: Path, index_dir: Path, apply: bool = False, index=None) -> Counts:
     """Count what would migrate and, with ``apply``, write it. Never raises.
 
-    ``index`` replaces the KnowledgeIndex at ``index_dir``, for tests.
+    ``index`` replaces the KnowledgeIndex at ``index_dir``, for tests; it stays open.
+    An index opened here is closed on every exit, the failing ones included. With no
+    paired exchange nothing is opened at all, so an empty target is never made and the
+    destination embedding model is never loaded.
     """
     counts = Counts()
     legacy_dir, index_dir = Path(legacy_dir), Path(index_dir)
+    pairs: list[LegacyPair] = []
+    phase = SETUP_FAILED
     try:
         if _overlaps(legacy_dir, index_dir):
             raise ValueError("the index directory and the legacy store must be separate")
-        pairs, counts.unpaired, counts.unrelated = read_legacy_pairs(legacy_dir)
+        phase = READ_FAILED
+        pairs, counts.unpaired, counts.unrelated = read_legacy_pairs(legacy_dir, counts)
         counts.paired = len(pairs)
         counts.records = len(pairs) + counts.unpaired + counts.unrelated
         counts.undated = sum(p.when is None for p in pairs)
         idents = [p.ident for p in pairs]
-        if apply:
+        phase = WRITE_FAILED
+        if apply and pairs:
             target = index if index is not None else KnowledgeIndex(index_dir)
-            present = target.stored_ids("chat", idents)
-        else:
-            present = _already_present(index_dir, idents)
-        counts.already = len(present)
-        if apply:
-            _archive(target, [p for p in pairs if p.ident not in present], counts)
+            try:
+                present = target.stored_ids("chat", idents)
+                counts.already = len(present)
+                _archive(target, [p for p in pairs if p.ident not in present], counts)
+            finally:
+                if index is None:
+                    _close(target)
+        elif not apply:
+            present = _already_present(index_dir, idents, counts)
+            counts.already = len(present)
     except KeyboardInterrupt:
-        counts.error = "Interrupted"
+        counts.failed(INTERRUPTED)
     except Exception as exc:
-        counts.error = _describe(exc)
+        counts.failed(phase, exc)
+    if counts.cleanup_failures:
+        counts.failed(CLEANUP_FAILED)
     counts.remaining = counts.paired - counts.already - counts.archived
     return counts
 
 
 def report(counts: Counts, *, apply: bool) -> None:
-    """Print the counts. Nothing here can contain archived text."""
+    """Print the counts. Nothing here can contain a path or archived text."""
     print(f"Legacy chat records:  {counts.records}")
     print(f"  paired exchanges:   {counts.paired}")
     print(f"  unpaired messages:  {counts.unpaired}  (excluded)")
@@ -280,7 +345,14 @@ def report(counts: Counts, *, apply: bool) -> None:
     else:
         print(f"Would archive:        {counts.remaining}")
     if counts.error:
-        print(f"Stopped by:           {counts.error}")
+        print(f"Status:               FAILED  ({counts.error}"
+              + (f"; {counts.error_type}" if counts.error_type else "") + ")")
+        if counts.cleanup_failures:
+            print(f"Temporary copies left behind: {counts.cleanup_failures}. They hold archived "
+                  "conversations: delete the \"ciel_backfill_\" folders in the temporary "
+                  "directory by hand.")
+    else:
+        print("Status:               OK")
 
 
 def default_dirs() -> tuple[Path, Path]:
@@ -305,16 +377,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="KnowledgeIndex directory (default: KNOWLEDGE_INDEX_DIR, else "
                              "Ciel's ciel_data/knowledge_index)")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--apply", action="store_true", help="Write to the index.")
+    mode.add_argument("--apply", action="store_true",
+                      help="Write to the index. Run it with Ciel stopped.")
     mode.add_argument("--dry-run", action="store_true",
-                      help="Only report counts. This is the default.")
+                      help="Only report counts. This is the default. Run it with Ciel stopped.")
     args = parser.parse_args(argv)
 
     default_legacy, default_index = default_dirs()
     legacy_dir = args.legacy_dir or default_legacy
     index_dir = args.index_dir or default_index
-    print(f"Legacy store:  {legacy_dir}")
-    print(f"Index:         {index_dir}")
     counts = backfill(legacy_dir=legacy_dir, index_dir=index_dir, apply=args.apply)
     report(counts, apply=args.apply)
     if not args.apply and not counts.error:
@@ -322,6 +393,9 @@ def main(argv: list[str] | None = None) -> int:
               (" Rerun with --apply to archive them." if counts.remaining else ""))
     elif args.apply and counts.remaining and not counts.error:
         print("Rerun to retry what was not archived. Already archived pairs are left alone.")
+    if counts.error:
+        print("Fix the cause and rerun. Already archived pairs are left alone.")
+    # Any failure fails the run, an interrupted apply included.
     return 1 if counts.error or (args.apply and counts.remaining) else 0
 
 

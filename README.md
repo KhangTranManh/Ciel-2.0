@@ -297,14 +297,19 @@ variables in the same direction, `KNOWLEDGE_INDEX_ENABLED=false` and
 `LEGACY_RAG_ENABLED=true`. Setting only one turns both paths on, with the legacy
 collection answering recall.
 
-The vector store and embedding model are optional. When they cannot start, Ciel answers
-without long-term recall, prints one warning, and never falls back to the legacy
-collection; a restart tries again. A fresh container has no cached embedding model, so
-its first start downloads one.
+The vector store and embedding model are optional. The multilingual embedding model's
+files ship neither in the repository nor in the Docker image: when the local Hugging Face
+cache already holds them they load from it, and otherwise they are downloaded on first
+use. When they cannot be loaded or downloaded, Ciel fails soft: it answers without
+long-term recall, prints one warning, and never falls back to the legacy collection; a
+restart tries again. Before an offline Docker or VPS rollout, cache or preload the model
+(`paraphrase-multilingual-MiniLM-L12-v2`) on the host where Ciel runs, because nothing
+can download it there and long-term recall stays empty until it is present.
 
 To bring exchanges already archived in the legacy collection into the index, run the
-one-off migration with Ciel stopped. It reports counts only and writes nothing until
-`--apply` is given. A rerun adds nothing, and a run that stopped part-way resumes.
+one-off migration with Ciel stopped, for the dry run as for `--apply`. It reports counts
+only and writes nothing until `--apply` is given. A rerun adds nothing, and a run that
+stopped part-way resumes.
 
 ```bash
 python scripts/backfill_knowledge_index.py           # dry run: counts only

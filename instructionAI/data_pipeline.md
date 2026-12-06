@@ -122,13 +122,22 @@ per process, and `chat_recall.start_background_warmup()` asks for that at startu
 first turn does not pay for it. When the stack cannot be imported or initialized, every
 index on that directory raises `KnowledgeIndexUnavailable` until restart and one concise
 warning is printed: recall is empty, archiving is skipped, the turn continues, and
-nothing falls back to the legacy collection. A fresh container has no cached embedding
-model, so its first start downloads one.
+nothing falls back to the legacy collection. The warning and the error carry the
+exception's type only, never its message, which can hold a model-cache path or a
+download URL. The latch outranks a collection that is already open: a warmup probe that
+fails after the chat collection was cached turns that collection off as well. The
+multilingual embedding model's files load from the local Hugging Face cache when present
+and are downloaded on first use otherwise, so an offline Docker or VPS rollout needs them
+cached or preloaded first or recall stays empty.
 
 `scripts/backfill_knowledge_index.py` is the one-off migration of the legacy archive
 into the chat collection. It is a dry run unless `--apply` is given and reports counts
-only. The legacy directory is read through a temporary copy, so nothing can touch its
-persisted state. Each source pair keeps a stable identity, `lg-` plus a hash of its
+only; a failure, an interrupted apply, or pairs left unarchived exits nonzero, and the
+diagnostics are fixed status words plus an exception type, never a path, archived text,
+or an exception message. Run it with Ciel stopped, for the dry run as for an apply:
+the legacy directory is read through a temporary copy, so nothing can touch its
+persisted state, but the copy is only as consistent as the store was while nothing was
+writing it. A copy that cannot be removed fails the run. Each source pair keeps a stable identity, `lg-` plus a hash of its
 legacy record, so a rerun adds nothing and a stopped run resumes without duplicates.
 
 ### Legacy RAG (opt-in)

@@ -419,9 +419,58 @@ class FailSoftTests(unittest.TestCase):
 
         self.assertFalse(result["success"])
         self.assertEqual(result["error"]["code"], "KNOWLEDGE_INDEX_ERROR")
-        self.assertIn("model weights are missing", result["error"]["message"])
+        self.assertIn("OSError", result["error"]["message"])
+        self.assertNotIn("model weights are missing", result["error"]["message"])
         self.assertTrue(logged)  # recording never raises into the turn that did the work
         self.assert_reported_once()
+
+    # ---- a probe that fails after the collection opened -------------------------
+    def test_a_failed_warmup_probe_is_latched_for_the_collection_it_already_opened(self):
+        payload = (f"could not embed: {self.root / 'models--x'} read 'nội dung riêng' "
+                   "for key Zx9QwErTyUiOpAsDfGh")
+        attempts = []
+
+        class BrokenAfterOpen(BagOfWords):
+            """Opens the chat collection, then cannot embed a single text."""
+
+            def __call__(self, input):
+                attempts.append(input)
+                raise RuntimeError(payload)
+
+        index = KnowledgeIndex(self.index_dir(), embedding_fn=BrokenAfterOpen())
+        self.addCleanup(index.close)
+        self.assertFalse(index.warmup())
+        self.assert_reported_once()
+        self.assertIn("RuntimeError", self.warnings()[0])
+        self.assertIn(CHAT_COLLECTION, index._cols, "the probe did not fail after the collection opened")
+        self.assertFalse(index.available)
+
+        # Recall from the same instance is empty, and the probe is not repeated.
+        with patch.object(chat_recall, "_index", return_value=index), flags(index=True, legacy=False), \
+                patch("core.llm_connector.rag_manager.search_similar", return_value="") as legacy_recall:
+            self.assertEqual(chat_recall.recall(QUESTION), "")
+            self.assertFalse(chat_recall.archive(["Human: hỏi | Ai: trả lời"]))
+            self.assertFalse(chat_recall.warmup())
+        legacy_recall.assert_not_called()
+
+        # Every later operation on the cached collection, and on a new one, refuses.
+        with self.assertRaises(knowledge_index.KnowledgeIndexUnavailable):
+            index.search(QUESTION, "chat")
+        with self.assertRaises(knowledge_index.KnowledgeIndexUnavailable):
+            index.stored_ids("chat", ["lg-x"])
+        with self.assertRaises(knowledge_index.KnowledgeIndexUnavailable):
+            index.count("chat")
+        with self.assertRaises(knowledge_index.KnowledgeIndexUnavailable):
+            index.record_chat("Human: hỏi | Ai: trả lời")
+        with self.assertRaises(knowledge_index.KnowledgeIndexUnavailable):
+            index.count("actions")
+        self.assertEqual(len(attempts), 1)  # latched: nothing tried the model again
+        self.assert_reported_once()  # one warning for the whole process, not one per call
+        self.assertNotIn("nội dung riêng", self.out.getvalue())
+        self.assertNotIn("Zx9QwErTyUiOpAsDfGh", self.out.getvalue())
+        self.assertNotIn("models--x", self.out.getvalue())
+        self.assertNotIn(str(self.root), self.out.getvalue())
+        self.assertEqual(knowledge_index._UNAVAILABLE, {str(self.index_dir()): "RuntimeError"})
 
     def test_callers_that_arrive_together_share_one_failed_startup(self):
         self.enterContext(patch(
