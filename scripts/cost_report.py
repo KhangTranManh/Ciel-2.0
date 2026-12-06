@@ -19,11 +19,12 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from agent_system.log_paths import thoughts_log_path
 from scripts.format_thoughts_log import parse_log
 from core.cost import estimate_cost, price_for
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_LOG = ROOT / "ciel_data" / "logs" / "thoughts.log"
+DEFAULT_LOG = thoughts_log_path()
 DEFAULT_OUT = ROOT / "backtest" / "logs"
 
 # Matches the format written by agent_system.utils.usage.format_usage:

@@ -15,14 +15,21 @@ import argparse
 import json
 import random
 import re
+import sys
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_INPUT = ROOT / "ciel_data" / "logs" / "thoughts.log"
-DEFAULT_MD = ROOT / "ciel_data" / "logs" / "thoughts_view.md"
-DEFAULT_JSONL = ROOT / "ciel_data" / "logs" / "thoughts_view.jsonl"
+sys.path.insert(0, str(ROOT))
+
+# log_paths, not agent_system.config: --help must work without loading provider
+# settings, so a bad model/limit variable in the environment cannot break this tool.
+from agent_system import log_paths
+
+DEFAULT_INPUT = log_paths.thoughts_log_path()
+DEFAULT_MD = log_paths.log_dir() / "thoughts_view.md"
+DEFAULT_JSONL = log_paths.log_dir() / "thoughts_view.jsonl"
 DEFAULT_TRAIN = ROOT / "ciel_data" / "router_finetune.jsonl"
 DEFAULT_BRAIN_TRAIN = ROOT / "ciel_data" / "brain_finetune.jsonl"
 DEFAULT_WORKER_TRAIN = ROOT / "ciel_data" / "worker_finetune.jsonl"
