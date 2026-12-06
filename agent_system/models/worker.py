@@ -211,7 +211,7 @@ class Worker:
                 base_url=OLLAMA_BASE_URL,
                 temperature=WORKER_TEMPERATURE,
                 num_ctx=WORKER_NUM_CTX,
-                timeout=LLM_REQUEST_TIMEOUT,
+                client_kwargs={"timeout": LLM_REQUEST_TIMEOUT},
             )
             log.system(f"Worker initialized: {WORKER_MODEL} @ {OLLAMA_BASE_URL}")
 

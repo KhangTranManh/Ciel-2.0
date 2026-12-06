@@ -146,13 +146,13 @@ class Brain:
                 base_url=OLLAMA_BASE_URL,
                 temperature=BRAIN_TEMPERATURE,
                 format="json",
-                timeout=LLM_REQUEST_TIMEOUT,
+                client_kwargs={"timeout": LLM_REQUEST_TIMEOUT},
             )
             self._reflect_llm = ChatOllama(
                 model=BRAIN_MODEL,
                 base_url=OLLAMA_BASE_URL,
                 temperature=BRAIN_TEMPERATURE,
-                timeout=LLM_REQUEST_TIMEOUT,
+                client_kwargs={"timeout": LLM_REQUEST_TIMEOUT},
             )
             log.system(f"Brain initialized: {BRAIN_MODEL} (Ollama, dual-instance)")
         elif BRAIN_PROVIDER.lower() == "deepseek":
