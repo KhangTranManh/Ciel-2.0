@@ -39,6 +39,10 @@ if sys.platform == "win32":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from backtest._log_isolation import _isolate_logs
+
+_isolate_logs()
+
 from core.llm_connector import CielCore     # noqa: E402
 from langchain_core.tools import StructuredTool  # noqa: E402
 from skills.external import gmail_ops  # noqa: E402

@@ -19,7 +19,7 @@ notification state because they have different authority and retention rules.
 | `ciel_data/state/daily_brief.json` | `core/daily_brief.py` | Bounded same-day D-reference identity snapshot | Only after deterministic reference validation |
 | `ciel_data/state/notify.json` | `core/notifier.py` | Cooldowns, budget, repeat state | Never |
 | `ciel_data/state/deferred.json` | `core/permissions.py` | Blocked unattended actions | Summary only; never replayed |
-| `ciel_data/logs/thoughts.log` | core logger | Chronological audit and usage | Read by diagnostics/triggers; streamed to API clients only when `CIEL_API_STREAM_THOUGHTS=true` |
+| `ciel_data/logs/thoughts.log` (default; see `CIEL_LOG_DIR`) | core logger | Chronological audit and usage | Read by diagnostics/triggers; streamed to API clients only when `CIEL_API_STREAM_THOUGHTS=true` |
 | `ciel_data/gmail_token.json` | `skills/external/gmail_ops.py` | Gmail OAuth access/refresh token | Never; replaced by re-authorizing when it expires |
 
 `core/daily_brief.py` does not own task data. It derives a bounded projection over
@@ -359,6 +359,30 @@ immediate todos.
 `thoughts.log` is append-only chronological evidence for debugging, trigger checks,
 cost reporting, and prompt harnesses. Its CRLF-normalized parser contract is documented
 in `SKILL.md` and `conventions.md`.
+
+### Audit log location
+
+`agent_system/config.py` resolves the log directory once, at import time, and exposes
+it as `LOG_DIR` and `THOUGHTS_LOG_PATH`. `CIEL_LOG_DIR` selects the directory: unset
+keeps `<project root>/ciel_data/logs`, and a relative value resolves against the project
+root, never the caller's working directory.
+
+Every writer and reader uses that one path: `CielCore`'s log writer, `AgentLoop`, the
+API tail, proactive triggers, `scripts/agent_metrics.py`, `scripts/cost_report.py`,
+`scripts/format_thoughts_log.py` (which puts `thoughts_view.md` and `.jsonl` beside the
+log), `scripts/prompt_harness.py`, and the autonomous pipeline. None of them builds
+`ciel_data/logs/thoughts.log` by hand, and the diagnostic scripts keep their `--log` and
+`--input` overrides.
+
+Test runs never write to the real audit log. `backtest/run_all.py` creates a fresh
+`ciel_test_logs_*` directory per run, forces it into every child suite's environment
+overriding any inherited or `.env` value, prints it in the run header and the summary
+report, and keeps it for debugging. A suite that builds `CielCore` or `AgentLoop` and is
+run on its own calls `backtest/_log_isolation.py::_isolate_logs()` before importing
+`core`. The helper keeps an existing `CIEL_LOG_DIR`, otherwise creates a temporary
+directory, and raises when `agent_system.config` was already imported, because by then
+the real path is bound. `backtest/test_log_isolation.py` guards all of this with an
+`os.stat` snapshot of the real path, which it never opens.
 
 The optional `capability_loss` trigger snapshots ToolManager's secret-free startup
 statuses. Only `unavailable` and `error` packs become notifications; `ready`, `disabled`,

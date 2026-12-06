@@ -12,6 +12,7 @@ sys.path.insert(0, str(BASE_DIR))
 # Load environment variables
 load_dotenv(BASE_DIR / ".env")
 
+from agent_system import config
 from core.agent_loop import AgentLoop
 from autonomous_pipeline.data_pipeline import load_state, save_state
 
@@ -164,7 +165,7 @@ def get_recent_user_prompts():
             
     # 2. Fallback to thoughts.log if memory bank yields less than 3 prompts
     if len(prompts) < 3:
-        log_path = BASE_DIR / "ciel_data" / "logs" / "thoughts.log"
+        log_path = config.THOUGHTS_LOG_PATH
         if log_path.exists():
             try:
                 # Read the last 20KB of the log file to parse quickly

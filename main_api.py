@@ -4,7 +4,6 @@ import json
 import asyncio
 import secrets
 import traceback
-from pathlib import Path
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +12,7 @@ import uvicorn
 
 import langchain
 from langchain_core.globals import set_verbose, set_debug
+from agent_system import config
 from core.agent_loop import AgentLoop
 from core.scheduler import CielScheduler
 from core.proactive_setup import setup_proactive
@@ -83,7 +83,7 @@ app.add_middleware(
 
 # Global variables
 ciel_agent = None
-thoughts_log_path = Path(__file__).resolve().parent / "ciel_data" / "logs" / "thoughts.log"
+thoughts_log_path = config.THOUGHTS_LOG_PATH
 
 
 @app.get("/health")
