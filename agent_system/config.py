@@ -18,15 +18,12 @@ DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 VILAO_URL = os.getenv("VILAO_URL", "")
 VILAO_API_KEY = os.getenv("VILAO_KEY", "")
 
-# CUSTOM — any single OpenAI-compatible endpoint (Vilao, TEM/hhtechapi.net, a
-# future replacement, ...), used by ALL FOUR tiers (Brain/Worker/Middleware/
-# Router-assistant) via *_PROVIDER=custom. Swapping providers going forward is a
-# 2-variable edit (API_KEY + BASE_URL) plus whichever *_MODEL names change — no
-# code change and no new provider branch needed. Kept separate from VILAO_URL/
-# VILAO_API_KEY above (not deleted) so the old vilao-specific branch still works
-# as a fallback/rollback path if ever needed.
-API_KEY = os.getenv("API_KEY", "")
-BASE_URL = os.getenv("BASE_URL", "")
+# CUSTOM — any single OpenAI-compatible endpoint, used by ALL tiers (Brain/Worker/
+# Middleware/Router-assistant/vision) via *_PROVIDER=custom. The only two provider
+# credentials are VILAO_URL and VILAO_KEY; API_KEY/BASE_URL are code aliases for
+# them and are no longer read from .env.
+API_KEY = VILAO_API_KEY
+BASE_URL = VILAO_URL
 
 # vision_ops.py (vision_act/vision_describe) used to require its own separate
 # GEMINI_API_KEY — confirmed live (2026-07-27) that the same API_KEY/BASE_URL/

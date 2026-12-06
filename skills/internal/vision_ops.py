@@ -258,7 +258,7 @@ def _call_vision_llm(img: Image.Image, prompt: str) -> str:
     screenshots accurately, so this no longer needs a key of its own."""
     from agent_system.config import API_KEY, BASE_URL, VISION_MODEL
     if not (API_KEY and BASE_URL):
-        raise RuntimeError("API_KEY/BASE_URL not found in .env")
+        raise RuntimeError("VILAO_URL/VILAO_KEY not found in .env")
 
     client = ChatOpenAI(model=VISION_MODEL, api_key=API_KEY, base_url=BASE_URL, temperature=0.2)
     msg = HumanMessage(content=[
@@ -382,7 +382,7 @@ def _call_text_llm(prompt: str) -> str:
     """Text-only prompt (cheap, no image) — same endpoint as _call_vision_llm."""
     from agent_system.config import API_KEY, BASE_URL, VISION_MODEL
     if not (API_KEY and BASE_URL):
-        raise RuntimeError("API_KEY/BASE_URL not found in .env")
+        raise RuntimeError("VILAO_URL/VILAO_KEY not found in .env")
 
     client = ChatOpenAI(model=VISION_MODEL, api_key=API_KEY, base_url=BASE_URL, temperature=0.2)
     response = client.invoke(prompt)
