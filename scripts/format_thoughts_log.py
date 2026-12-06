@@ -23,11 +23,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agent_system import config
+# log_paths, not agent_system.config: --help must work without loading provider
+# settings, so a bad model/limit variable in the environment cannot break this tool.
+from agent_system import log_paths
 
-DEFAULT_INPUT = config.THOUGHTS_LOG_PATH
-DEFAULT_MD = config.LOG_DIR / "thoughts_view.md"
-DEFAULT_JSONL = config.LOG_DIR / "thoughts_view.jsonl"
+DEFAULT_INPUT = log_paths.thoughts_log_path()
+DEFAULT_MD = log_paths.log_dir() / "thoughts_view.md"
+DEFAULT_JSONL = log_paths.log_dir() / "thoughts_view.jsonl"
 DEFAULT_TRAIN = ROOT / "ciel_data" / "router_finetune.jsonl"
 DEFAULT_BRAIN_TRAIN = ROOT / "ciel_data" / "brain_finetune.jsonl"
 DEFAULT_WORKER_TRAIN = ROOT / "ciel_data" / "worker_finetune.jsonl"

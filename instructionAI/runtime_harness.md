@@ -159,7 +159,8 @@ this offline regression and are not evidence implied by a passing test result.
 Test runs write `thoughts.log` to a temporary directory, never to the real
 `ciel_data/logs/`. `backtest/run_all.py` sets `CIEL_LOG_DIR` to a fresh
 `ciel_test_logs_*` directory for every child suite, and a suite that builds `CielCore`
-or `AgentLoop` calls `backtest._log_isolation._isolate_logs()` before importing `core`
-so that a standalone run is isolated too. `backtest/test_log_isolation.py` is the unit
+or `AgentLoop` calls `backtest._log_isolation._isolate_logs()` in its `__main__`/`main()`
+entry (and `backtest/conftest.py` once per pytest session), which always switches to a
+fresh temp dir, so a standalone run is isolated too. `backtest/test_log_isolation.py` is the unit
 suite that guards this. The audit-log location contract is documented in
 `data_pipeline.md`.

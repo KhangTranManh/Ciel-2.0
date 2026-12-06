@@ -20,8 +20,8 @@ from zoneinfo import ZoneInfo
 
 from backtest._log_isolation import _isolate_logs
 
-_isolate_logs()
-
+# No isolation call at import time: pytest collection must be side-effect free
+# (backtest/conftest.py isolates a pytest session). A standalone run isolates in main().
 from core.harness.models import Lane, RunPolicy, RunState
 from core.harness.store import RunStore
 from core.harness.classifier import classify, fast_preflight
@@ -945,6 +945,7 @@ class ReplayTests(unittest.TestCase):
 
 
 def main():
+    _isolate_logs()
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", choices=("storage", "lanes", "runtime", "replay"))
     args = parser.parse_args()

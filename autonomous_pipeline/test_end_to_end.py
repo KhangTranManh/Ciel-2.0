@@ -7,7 +7,6 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 load_dotenv(BASE_DIR / ".env")
-from agent_system import config
 
 
 def main():
@@ -19,7 +18,7 @@ def main():
 
     # PHASE 1
     print("\n[PHASE 1] TASK GENERATION & WORKER RUN...")
-    log_path = config.THOUGHTS_LOG_PATH
+    log_path = BASE_DIR / "ciel_data" / "logs" / "thoughts.log"
     pre_task_seek = log_path.stat().st_size if log_path.exists() else 0
     print(f"[*] Log snapshot position: {pre_task_seek}")
 

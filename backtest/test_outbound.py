@@ -41,8 +41,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backtest._log_isolation import _isolate_logs
 
-_isolate_logs()
-
+# No isolation call at import time: pytest collection must be side-effect free
+# (backtest/conftest.py isolates a pytest session). A standalone run isolates in main().
 from core.llm_connector import CielCore     # noqa: E402
 from langchain_core.tools import StructuredTool  # noqa: E402
 from skills.external import gmail_ops  # noqa: E402
@@ -449,6 +449,7 @@ def test_failed_dependency_stops_downstream_tool():
 
 
 def main():
+    _isolate_logs()
     print("=" * 72)
     print("OUTBOUND IDEMPOTENCE SUITE (tool layer stubbed — nothing is sent)")
     print("=" * 72)

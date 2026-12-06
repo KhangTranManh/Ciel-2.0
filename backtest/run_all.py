@@ -12,6 +12,7 @@ Usage (from project root):
     python -m backtest.run_all --unit-only  # legacy alias
     python -m backtest.run_all --live-only
     python -m backtest.run_all --skip-exploratory   # skip live multi-turn sim
+    python -m backtest.run_all --suite quality_guards [--suite NAME ...]
 
 Exit code 0 only if every suite that was run reported success.
 """
@@ -368,6 +369,12 @@ def _run_suite(suite: Suite, timeout: int, audit_log_dir: Path) -> dict:
         tail = "\n".join(out.strip().splitlines()[-40:])
         if tail:
             print(tail)
+        # A suite that isolates itself writes to a directory of its own, not the
+        # run-wide "Audit log:" one. Its first output line states where, and the
+        # streamed tail of a long suite no longer contains it, so repeat it here.
+        redirect = re.search(r"\[log isolation\] thoughts\.log -> (.+)", out)
+        if redirect:
+            print(f"       Suite audit log: {redirect.group(1).strip()}")
         passed, total = _parse_pass_total(out, suite)
         elapsed = time.time() - started
         # A suite can print a partial RESULT line and then crash.  Its process exit
@@ -445,6 +452,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip exploratory suites (none registered; kept for old commands)",
     )
     parser.add_argument(
+        "--suite",
+        action="append",
+        metavar="NAME",
+        help="Keep only the named suite (repeatable); may be combined with --tier",
+    )
+    parser.add_argument(
         "--unit-timeout",
         type=int,
         default=180,
@@ -479,6 +492,17 @@ def main(argv: list[str] | None = None) -> int:
         suites = [s for s in suites if s.tier in ("live", "exploratory")]
     if args.skip_exploratory:
         suites = [s for s in suites if s.tier != "exploratory"]
+    if args.suite:
+        # An unknown name is a typo, not an empty selection: refuse instead of
+        # reporting a green run that executed nothing.
+        unknown = sorted(set(args.suite) - {s.name for s in SUITES})
+        if unknown:
+            parser.error(
+                "unknown --suite name(s): " + ", ".join(unknown)
+                + "; known: " + ", ".join(s.name for s in SUITES)
+            )
+        wanted = set(args.suite)
+        suites = [s for s in suites if s.name in wanted]
 
     started = datetime.now()
     # One fresh home for every child suite's thoughts.log. Kept after the run so a live

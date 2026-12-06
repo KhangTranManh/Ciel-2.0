@@ -31,8 +31,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backtest._log_isolation import _isolate_logs
 
-_isolate_logs()
-
+# No isolation call at import time: pytest collection must be side-effect free
+# (backtest/conftest.py isolates a pytest session). A standalone run isolates in main().
 _passed, _failed = 0, []
 
 
@@ -498,6 +498,7 @@ def test_worker_retries_malformed_provider_json():
 
 
 def main():
+    _isolate_logs()
     print("=" * 72)
     print("QUALITY GUARDS (unit — former smoke coverage)")
     print("=" * 72)

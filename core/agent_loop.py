@@ -1,14 +1,14 @@
 import os
 import threading
 from colorama import Fore, Style
-from agent_system import config
+from agent_system.log_paths import thoughts_log_path
 from .llm_connector import CielCore
 
 
 class AgentLoop:
     def __init__(self):
         self.core = CielCore()
-        self.log_path = config.THOUGHTS_LOG_PATH
+        self.log_path = thoughts_log_path()
         self.debug_mode = os.getenv("DEBUG", "false").lower() == "true"
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         # One CielCore serves every front end in the process (remote client,
