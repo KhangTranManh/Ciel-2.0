@@ -124,8 +124,8 @@ BRAIN_PROVIDER=custom
 BRAIN_MODEL=<brain-model>
 WORKER_PROVIDER=custom
 CODER_MODEL=<worker-model>
-API_KEY=<provider-key>
-BASE_URL=https://provider.example/v1
+VILAO_KEY=<provider-key>
+VILAO_URL=https://provider.example/v1
 
 # Safe defaults
 ROUTER_ASSISTANT_ENABLED=false

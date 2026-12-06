@@ -196,7 +196,7 @@ def test_minimal_env_example() -> None:
         values[key.strip()] = value.strip()
     required = {
         "BRAIN_PROVIDER", "BRAIN_MODEL", "WORKER_PROVIDER", "CODER_MODEL",
-        "API_KEY", "BASE_URL",
+        "VILAO_KEY", "VILAO_URL",
     }
     check("documents every standard provider input", required <= values.keys(), repr(values.keys()))
     check("uses CODER_MODEL rather than ignored WORKER_MODEL",
