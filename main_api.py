@@ -17,6 +17,7 @@ from core.agent_loop import AgentLoop
 from core.scheduler import CielScheduler
 from core.proactive_setup import setup_proactive
 from core.redact import redact_secrets
+from core import chat_recall
 from core.rag_manager import start_background_warmup
 from api.confirm import WebSocketConfirmer
 
@@ -192,7 +193,9 @@ async def startup_event():
         print("[API Security] CIEL_API_TOKEN is not set — anyone who can reach this port "
               "can control Ciel. Set it before exposing the API beyond localhost.")
     try:
+        # Each starts a daemon thread only when its own flag enables it.
         start_background_warmup()
+        chat_recall.start_background_warmup()
         scheduler = CielScheduler()
         ciel_agent = AgentLoop()
         scheduler.cleanse_callback = ciel_agent.core._brain_cleanse

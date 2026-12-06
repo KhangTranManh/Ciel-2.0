@@ -25,15 +25,25 @@ upgrades old evidence" rule in instructionAI/data_pipeline.md).
 Scores are RAW COSINE SIMILARITY in [-1, 1]. The legacy ``1 - distance/2`` transform
 mapped cosine 0.30 to 0.65 and made the old threshold far looser than it looked.
 The thresholds below are PROVISIONAL until calibrated on a labelled Vietnamese set.
+
+The vector store and embedding model are an optional stack. Its first use starts it
+once per process; when it cannot be imported or initialized, every index on that
+directory raises ``KnowledgeIndexUnavailable`` until the process restarts, and one
+concise warning is printed. Callers already treat recall as best-effort, so a missing
+stack costs memory, never the turn, and nothing falls back to the legacy collection.
 """
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+from core.redact import redact_secrets
 
 EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 DEFAULT_DB_DIR = Path(__file__).resolve().parent.parent / "ciel_data" / "knowledge_index"
@@ -82,6 +92,57 @@ VOLATILE_PREFIXES = ("market", "price", "gold", "crypto", "stock", "weather", "n
 
 _SPACE_RE = re.compile(r"[ \t]+")
 _PARA_RE = re.compile(r"\n\s*\n")
+
+# One startup per process, however many callers arrive together. Three services share a
+# directory, and the embedding function keeps its loaded model in a plain class-level
+# dict that is not safe against two first loads at once.
+_INIT_LOCK = threading.RLock()
+# db dir -> reason. A failed start is latched for the life of the process instead of
+# being retried on every turn: each retry is another failed model load inside a live
+# request. A restart tries again.
+_UNAVAILABLE: dict[str, str] = {}
+_ID_BATCH = 512
+
+
+def _keep_embedding_log(record: logging.LogRecord) -> bool:
+    # The model loader announces its fallback before it knows whether it can load
+    # anything. Ciel reports startup failure itself with a single warning.
+    message = record.getMessage()
+    return not any(
+        message == f"No sentence-transformers model found with name {name}. Creating a new one with mean pooling."
+        for name in (EMBEDDING_MODEL, f"sentence-transformers/{EMBEDDING_MODEL}")
+    )
+
+
+class KnowledgeIndexUnavailable(RuntimeError):
+    """The optional vector/embedding stack could not be imported or initialized."""
+
+
+def _report_unavailable(key: str, exc: Exception) -> KnowledgeIndexUnavailable:
+    """Latch a failed startup and print it once. Recall stays empty until restart.
+
+    Only the exception's type is kept. Its message can carry a model-cache path, a URL
+    with a token, or store details, and it reaches tool results and the log otherwise.
+    """
+    first = key not in _UNAVAILABLE
+    reason = type(exc).__name__
+    _UNAVAILABLE[key] = reason
+    if first:
+        print(redact_secrets(
+            "[Ciel Warning] KnowledgeIndex unavailable — chat recall and action history "
+            f"are off until restart ({reason})"
+        ))
+    return KnowledgeIndexUnavailable(reason)
+
+
+def stored_ids(collection, idents: list[str]) -> set[str]:
+    """Which of ``idents`` the collection already holds."""
+    # ChromaDB rejects a lookup that repeats an id, and a caller's list may.
+    unique = list(dict.fromkeys(idents))
+    found: set[str] = set()
+    for start in range(0, len(unique), _ID_BATCH):
+        found.update(collection.get(ids=unique[start:start + _ID_BATCH], include=[])["ids"] or [])
+    return found
 
 
 def _utc_iso(ts: float | None = None) -> str:
@@ -158,27 +219,84 @@ class KnowledgeIndex:
         self._cols: dict[str, object] = {}
 
     # ---- setup -------------------------------------------------------------
-    def _collection(self, name: str):
-        if name in self._cols:
-            return self._cols[name]
+    @property
+    def available(self) -> bool:
+        """False once the optional stack failed to start for this directory."""
+        return str(self.db_dir) not in _UNAVAILABLE
+
+    def _open(self, name: str):
+        """Import and initialize the optional stack for ``name``.
+
+        The embedding function is built first and loads its model in its constructor, so
+        a missing package or an uncached model fails here, before any directory is made.
+        """
         import chromadb
 
         if self._embedding_fn is None:
             from chromadb.utils import embedding_functions
 
-            self._embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
-                model_name=EMBEDDING_MODEL
-            )
+            logger = logging.getLogger("sentence_transformers.SentenceTransformer")
+            logger.addFilter(_keep_embedding_log)
+            try:
+                self._embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
+                    model_name=EMBEDDING_MODEL
+                )
+            finally:
+                logger.removeFilter(_keep_embedding_log)
         if self._client is None:
             self.db_dir.mkdir(parents=True, exist_ok=True)
             self._client = chromadb.PersistentClient(path=str(self.db_dir))
-        col = self._client.get_or_create_collection(
+        return self._client.get_or_create_collection(
             name=name,
             embedding_function=self._embedding_fn,
             metadata={"hnsw:space": "cosine", "embedding_model": EMBEDDING_MODEL},
         )
-        self._cols[name] = col
-        return col
+
+    def _collection(self, name: str):
+        # The latch outranks an already open collection: a warmup probe can fail after
+        # the chat collection was cached, and a collection whose model could not embed
+        # must not keep answering.
+        if str(self.db_dir) in _UNAVAILABLE:
+            raise KnowledgeIndexUnavailable(_UNAVAILABLE[str(self.db_dir)])
+        if name in self._cols:
+            return self._cols[name]
+        key = str(self.db_dir)
+        with _INIT_LOCK:
+            if name not in self._cols:
+                if key in _UNAVAILABLE:
+                    raise KnowledgeIndexUnavailable(_UNAVAILABLE[key])
+                try:
+                    self._cols[name] = self._open(name)
+                except Exception as exc:
+                    raise _report_unavailable(key, exc) from exc
+        return self._cols[name]
+
+    def warmup(self) -> bool:
+        """Start the stack now and run one embedding. False when it is unavailable."""
+        key = str(self.db_dir)
+        with _INIT_LOCK:
+            if key in _UNAVAILABLE:
+                return False
+            try:
+                self._collection(CHAT_COLLECTION)
+                self._embedding_fn(["warmup"])
+                return True
+            except KnowledgeIndexUnavailable:
+                return False
+            except Exception as exc:
+                _report_unavailable(key, exc)
+                return False
+
+    def close(self) -> None:
+        """Release the vector store and its file handles; the next use reopens it."""
+        client, self._client = self._client, None
+        self._cols.clear()
+        if client is not None:
+            getattr(client, "close", lambda: None)()
+
+    def stored_ids(self, kind: str, idents: list[str]) -> set[str]:
+        """Which of ``idents`` are already stored in ``kind``."""
+        return stored_ids(self._collection(_collection_name(kind)), idents)
 
     def count(self, kind: str) -> int:
         return self._collection(_collection_name(kind)).count()
@@ -271,13 +389,17 @@ class KnowledgeIndex:
         return ident
 
     # ---- archived chat ---------------------------------------------------------
-    def record_chat(self, text: str, *, when: float | None = None) -> str:
-        """Append one archived exchange (redacted, capped). Returns its id."""
+    def record_chat(self, text: str, *, when: float | None = None, ident: str | None = None) -> str:
+        """Append one archived exchange (redacted, capped). Returns its id.
+
+        ``ident`` gives the exchange a stable identity chosen by the caller, so a
+        migration that replays its source updates the same row instead of adding a copy.
+        """
         body = _redact_keep_lines(text or "")[:CHAT_MAX_CHARS].strip()
         if not body:
             raise ValueError("chat text is empty after redaction")
         stamp = _utc_iso(when)
-        ident = hashlib.sha1(f"{stamp}|{body}".encode("utf-8", "replace")).hexdigest()[:20]
+        ident = ident or hashlib.sha1(f"{stamp}|{body}".encode("utf-8", "replace")).hexdigest()[:20]
         self._collection(CHAT_COLLECTION).upsert(
             ids=[ident], documents=[body], metadatas=[{"recorded_at": stamp, "source": "chat"}]
         )

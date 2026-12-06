@@ -169,15 +169,21 @@ FAST_SMALL_TALK_ENABLED = os.getenv("FAST_SMALL_TALK_ENABLED", "true").lower() i
 # fast-path small talk. Set false to retain the full chat prompt for diagnosis.
 FAST_SMALL_TALK_LEAN_PROMPT = os.getenv("FAST_SMALL_TALK_LEAN_PROMPT", "true").lower() in ("true", "1", "yes")
 
-# --- Knowledge index (documents + action history) ------------------------------------
-# Replaces raw-conversation RAG over time. OFF by default: enabling it writes short
-# action records to ciel_data/knowledge_index/ (background thread, never blocks a turn).
-KNOWLEDGE_INDEX_ENABLED = os.getenv("KNOWLEDGE_INDEX_ENABLED", "false").lower() in ("true", "1", "yes")
-# Legacy raw-conversation RAG (core/rag_manager.py). Default ON so behaviour is unchanged;
-# set LEGACY_RAG_ENABLED=false (together with KNOWLEDGE_INDEX_ENABLED=true) to switch over.
-# When off, nothing is recalled into prompts and nothing new is archived; the old
-# collection stays on disk untouched for rollback.
-LEGACY_RAG_ENABLED = os.getenv("LEGACY_RAG_ENABLED", "true").lower() in ("true", "1", "yes")
+# --- Long-term memory --------------------------------------------------------
+# Two paths. Both flags keep their environment override.
+# KNOWLEDGE_INDEX_ENABLED is the default: archived-chat recall over a multilingual
+# embedding (core/chat_recall.py) plus short records of what Ciel did, written to
+# ciel_data/knowledge_index/ on a background thread that never blocks a turn. If that
+# optional stack (chromadb, sentence-transformers, the model) cannot start, recall is
+# empty and Ciel still answers.
+KNOWLEDGE_INDEX_ENABLED = os.getenv("KNOWLEDGE_INDEX_ENABLED", "true").lower() in ("true", "1", "yes")
+# LEGACY_RAG_ENABLED is raw-conversation RAG (core/rag_manager.py), off by default:
+# nothing is recalled from that collection and nothing new is archived to it. It stays
+# on disk untouched, so nothing is lost by the switch.
+# Rolling back takes both variables, in the same direction:
+#   KNOWLEDGE_INDEX_ENABLED=false and LEGACY_RAG_ENABLED=true
+# Setting only one of them turns both paths on (legacy answers recall) or both off.
+LEGACY_RAG_ENABLED = os.getenv("LEGACY_RAG_ENABLED", "false").lower() in ("true", "1", "yes")
 KNOWLEDGE_INDEX_DIR = Path(os.getenv(
     "KNOWLEDGE_INDEX_DIR",
     str(Path(__file__).resolve().parent.parent / "ciel_data" / "knowledge_index"),

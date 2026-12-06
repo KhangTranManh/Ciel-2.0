@@ -13,10 +13,16 @@ set_verbose(False)
 
 
 def _start_rag_warmup():
-    """Start optional RAG model loading without delaying the CLI prompt."""
+    """Start long-term-memory model loading without delaying the first prompt.
+
+    Each path starts a daemon thread only when its own flag enables it, so with the
+    default flags the KnowledgeIndex warms up and the legacy collection stays unopened.
+    """
+    from core import chat_recall
     from core.rag_manager import start_background_warmup
 
-    return start_background_warmup()
+    start_background_warmup()
+    chat_recall.start_background_warmup()
 
 
 def _voice_capture(lang: str):

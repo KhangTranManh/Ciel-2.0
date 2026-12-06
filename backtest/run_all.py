@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -174,10 +175,22 @@ SUITES: list[Suite] = [
         "Offline Vietnamese long-term-memory retrieval calibration (cached embeddings only)",
     ),
     Suite(
+        "recall_default",
+        "backtest.test_recall_default",
+        "unit",
+        "Default chat memory path: flag matrix, two-variable rollback, fail-soft index startup, warmup",
+    ),
+    Suite(
+        "knowledge_index_backfill",
+        "backtest.test_backfill_knowledge_index",
+        "unit",
+        "Legacy chat archive to index migration: dry run, apply, rerun, pairing, redaction, resume",
+    ),
+    Suite(
         "action_log",
         "backtest.test_action_log",
         "unit",
-        "Action records, knowledge tools permissions, legacy RAG flag",
+        "Action records, knowledge tools permissions, memory flags defaulting to the index",
     ),
     Suite(
         "image_file",
@@ -225,7 +238,7 @@ SUITES: list[Suite] = [
         "rag_warmup",
         "backtest.test_rag_warmup",
         "unit",
-        "Legacy RAG initialization and background warmup concurrency (0 network)",
+        "Legacy RAG warmup only when opted in; default flags leave the legacy store unopened (0 network)",
     ),
     Suite(
         "prompt_telemetry",
@@ -307,7 +320,7 @@ def _has_success_evidence(text: str, passed: int | None, total: int | None) -> b
     return bool(has_pass) and not has_fail
 
 
-def _run_suite(suite: Suite, timeout: int) -> dict:
+def _run_suite(suite: Suite, timeout: int, scratch: str | None = None) -> dict:
     started = time.time()
     cmd = [sys.executable, "-m", suite.module]
     print("\n" + "=" * 72)
@@ -340,6 +353,11 @@ def _run_suite(suite: Suite, timeout: int) -> dict:
             # never spend minutes retrying a Hugging Face download.
             child_env["HF_HUB_OFFLINE"] = "1"
             child_env["TRANSFORMERS_OFFLINE"] = "1"
+            # The default memory path opens the knowledge index on every turn. A unit
+            # suite must never reach the real one, so each gets its own empty directory.
+            child_env["KNOWLEDGE_INDEX_DIR"] = str(Path(scratch) / suite.name)
+            # ChromaDB reports every new client to its telemetry service.
+            child_env["ANONYMIZED_TELEMETRY"] = "false"
         proc = subprocess.run(
             cmd,
             cwd=str(ROOT),
@@ -475,14 +493,16 @@ def main(argv: list[str] | None = None) -> int:
     print("=" * 72)
 
     results: list[dict] = []
-    for suite in suites:
-        if suite.tier == "unit":
-            to = args.unit_timeout
-        elif suite.tier == "exploratory":
-            to = args.exploratory_timeout
-        else:
-            to = args.live_timeout
-        results.append(_run_suite(suite, to))
+    # The parent of the private index directories the unit suites get; gone when the run ends.
+    with tempfile.TemporaryDirectory(prefix="ciel_unit_indexes_", ignore_cleanup_errors=True) as scratch:
+        for suite in suites:
+            if suite.tier == "unit":
+                to = args.unit_timeout
+            elif suite.tier == "exploratory":
+                to = args.exploratory_timeout
+            else:
+                to = args.live_timeout
+            results.append(_run_suite(suite, to, scratch if suite.tier == "unit" else None))
 
     ended = datetime.now()
     # ---- summary report ----

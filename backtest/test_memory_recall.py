@@ -19,6 +19,8 @@ from pathlib import Path
 # Prevent an accidental Hugging Face download when run standalone as well as by run_all.
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+# ChromaDB reports each new client to PostHog unless told not to; an offline run stays offline.
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "false")
 
 ROOT = Path(__file__).resolve().parent
 FIXTURES = ROOT / "fixtures" / "memory_recall"

@@ -142,13 +142,17 @@ def test_quick_commands(tmp_path: Path):
               bot._inbox.empty() and len(bot.sent_messages) == 1 and "Không có lịch hẹn" in bot.sent_messages[0]["text"])
 
         # 5. Populate planner and test /today and /reminders
+        # /today renders in the planner timezone, so the weekly task is dated there; the
+        # reminder keeps an absolute UTC instant, which is how reminders are stored.
+        from zoneinfo import ZoneInfo
         now_dt = datetime.now(timezone.utc)
+        now_local = now_dt.astimezone(ZoneInfo(config.PLANNER_TIMEZONE))
         today_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%S")
         rem1, _ = store.add_reminder("Uống thuốc buổi tối", today_iso, timezone_name="UTC")
         store.add_weekly_task(
-            week_start=(now_dt.date() - timedelta(days=now_dt.weekday())).isoformat(),
+            week_start=(now_local.date() - timedelta(days=now_local.weekday())).isoformat(),
             title="Kiểm tra hệ thống VPS",
-            weekday=now_dt.weekday(),
+            weekday=now_local.weekday(),
         )
 
         bot.sent_messages.clear()

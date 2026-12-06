@@ -31,10 +31,16 @@ API and Telegram used to be separate containers that could not run together; now
 bot runs inside the API process (`CIEL_API_TELEGRAM=true`, set in the compose file) and
 turns from all front ends run one at a time.
 
-`sentence-transformers` stays in the requirements: the existing
-`ciel_data/vector_memory/` collection was created with it, and ChromaDB does not
+`sentence-transformers` and `chromadb` stay in the requirements: the KnowledgeIndex and
+the legacy `ciel_data/vector_memory/` collection both use them, and ChromaDB does not
 migrate a collection to a different embedding function. A CPU-only `torch` is installed
-first so the image stays around 3.5 GB instead of a ~10 GB GPU build.
+first so the image stays around 3.5 GB instead of a ~10 GB GPU build. The image caches
+no embedding model. The multilingual model's files load from the Hugging Face cache when
+it already holds them and are downloaded on first use otherwise, so a fresh container
+with an empty cache downloads them on its first start. If they can be neither loaded nor
+downloaded, Ciel fails soft: it prints one warning, long-term recall stays empty, and
+the rest of Ciel runs; a restart tries again. An offline rollout therefore needs the
+model cached or preloaded inside the container first, or long-term recall stays off.
 
 ## First-time setup
 
