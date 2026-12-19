@@ -265,18 +265,32 @@ def _already_present(index_dir: Path, idents: list[str], counts: Counts | None =
 def _archive(target, pairs: list[LegacyPair], counts: Counts) -> None:
     """Write in batches and confirm each one by reading it back.
 
-    ``chat_recall.archive`` swallows a failed record so that a live turn never notices.
-    Here that would silently lose a pair, so the index, not the return value, decides
-    what counts as archived. An exception ends the run: whatever is left is reported as
-    ``remaining``, and the next run resumes from the index's own contents.
+    Stop at the first write failure and read back the current batch to count any rows
+    already written. A failed readback must preserve an earlier write error. A rerun
+    resumes from the rows present in the index.
     """
     for start in range(0, len(pairs), BATCH_SIZE):
         batch = pairs[start:start + BATCH_SIZE]
-        chat_recall.archive(
-            [ArchivedTurn(text=redact_secrets(p.text), when=p.when, ident=p.ident) for p in batch],
-            index=target, background=False,
-        )
-        counts.archived += len(target.stored_ids("chat", [p.ident for p in batch]))
+        write_error = None
+        try:
+            chat_recall.archive(
+                [ArchivedTurn(text=redact_secrets(p.text), when=p.when, ident=p.ident) for p in batch],
+                index=target, background=False, raise_on_error=True,
+            )
+        except (Exception, KeyboardInterrupt) as exc:
+            write_error = exc
+        try:
+            confirmed = target.stored_ids("chat", [p.ident for p in batch])
+        except (Exception, KeyboardInterrupt):
+            if write_error is not None:
+                raise write_error from None
+            raise
+        counts.archived += len(confirmed)
+        if write_error is not None:
+            raise write_error
+        if len(confirmed) != len(batch):
+            counts.failed(WRITE_FAILED)
+            return
 
 
 def backfill(*, legacy_dir: Path, index_dir: Path, apply: bool = False, index=None) -> Counts:

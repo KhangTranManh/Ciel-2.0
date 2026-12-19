@@ -134,8 +134,9 @@ cached or preloaded first or recall stays empty.
 into the chat collection. It is a dry run unless `--apply` is given and reports counts
 only. A failed setup, write, or target close exits nonzero, as does an interrupted apply
 or a run that leaves pairs unarchived. The report preserves readback counts and identifies
-failure phases using fixed status words and the first exception type. Both modes read a
-temporary copy of the legacy store. Stop Ciel before running either mode so that the
+failure phases using fixed status words and the first exception type. A failed record
+stops the migration after checking which exchanges in its batch reached the store.
+Both modes read a temporary copy of the legacy store. Stop Ciel before running so the
 copy reflects a consistent state. A copy that cannot be removed fails the run. Each
 pair keeps a stable identity, `lg-` plus a hash of its legacy record. A rerun adds no
 duplicates and resumes an interrupted migration.

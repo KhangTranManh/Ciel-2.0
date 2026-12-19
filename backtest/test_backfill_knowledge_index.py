@@ -230,9 +230,10 @@ class BackfillTests(unittest.TestCase):
             return real(text, when=when, ident=ident)
 
         with patch.object(target, "record_chat", side_effect=stop_after_two), \
-                patch.object(backfill, "BATCH_SIZE", 2):
+                patch.object(backfill, "BATCH_SIZE", 3):
             stopped = self.run_backfill(apply=True, index=target)
-        self.assertEqual((stopped.archived, stopped.remaining, stopped.error), (2, 3, ""))
+        self.assertEqual((stopped.archived, stopped.remaining), (2, 3))
+        self.assertEqual((stopped.error, stopped.error_type), (backfill.WRITE_FAILED, "OSError"))
 
         resumed = self.run_backfill(apply=True, index=target)
 
@@ -357,40 +358,42 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual([index._client for index in opened], [None, None],
                          "an index the script opened was left holding the directory")
 
-    def test_owned_target_close_failure_preserves_readback_counts_and_write_failure(self):
+    def test_cli_reports_record_write_and_close_failures_with_confirmed_counts(self):
         self.legacy.add("Human: hỏi một | Ai: trả lời một", T0)
         self.legacy.add("Human: hỏi hai | Ai: trả lời hai", T0 + MINUTE)
-        archive = backfill.chat_recall.archive
-        for fail_write in (False, True):
-            with self.subTest(fail_write=fail_write):
-                index_dir = self.root / f"close_failure_{fail_write}"
+        for fail_write, fail_close, expected_error in (
+            (False, True, f"{backfill.CLOSE_FAILED}; OSError"),
+            (True, False, f"{backfill.WRITE_FAILED}; RuntimeError"),
+            (True, True, f"{backfill.WRITE_FAILED}; {backfill.CLOSE_FAILED}; RuntimeError"),
+        ):
+            with self.subTest(fail_write=fail_write, fail_close=fail_close):
+                index_dir = self.root / f"index_{fail_write}_{fail_close}"
                 target = SpyIndex(index_dir)
                 close = target.close
+                record_chat = target.record_chat
                 self.addCleanup(close)
 
-                def close_then_fail():
+                def close_index():
                     close()
-                    raise OSError("PRIVATE_CLOSE_PAYLOAD")
+                    if fail_close:
+                        raise OSError("PRIVATE_CLOSE_PAYLOAD")
 
-                def write_batch(items, **kwargs):
+                def write_record(text, **kwargs):
                     if fail_write and target.stored:
                         raise RuntimeError("PRIVATE_WRITE_PAYLOAD")
-                    return archive(items, **kwargs)
+                    return record_chat(text, **kwargs)
 
                 args = ["--legacy-dir", str(self.legacy_path),
                         "--index-dir", str(index_dir), "--apply"]
                 with patch.object(backfill, "KnowledgeIndex", return_value=target), \
-                        patch.object(backfill, "BATCH_SIZE", 1), \
-                        patch.object(backfill.chat_recall, "archive", side_effect=write_batch), \
-                        patch.object(target, "close", side_effect=close_then_fail), \
+                        patch.object(target, "record_chat", side_effect=write_record), \
+                        patch.object(target, "close", side_effect=close_index), \
                         redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
                     self.assertEqual(backfill.main(args), 1)
 
                 self.assertIn(f"Archived:             {1 if fail_write else 2}", out.getvalue())
                 self.assertIn(f"Not archived:         {1 if fail_write else 0}", out.getvalue())
-                phases = (f"{backfill.WRITE_FAILED}; {backfill.CLOSE_FAILED}; RuntimeError"
-                          if fail_write else f"{backfill.CLOSE_FAILED}; OSError")
-                self.assertIn(f"Status:               FAILED  ({phases})", out.getvalue())
+                self.assertIn(f"Status:               FAILED  ({expected_error})", out.getvalue())
                 self.assertNotIn("PRIVATE_", out.getvalue() + err.getvalue())
                 self.assertIsNone(target._client)
 

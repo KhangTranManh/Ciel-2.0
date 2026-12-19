@@ -48,8 +48,16 @@ def _index(index=None):
         return _SHARED[key]
 
 
-def archive(pairs: list[str | ArchivedTurn], *, index=None, background: bool = True) -> bool:
-    """Store trimmed exchanges. Returns True when a write was scheduled/performed."""
+def archive(
+    pairs: list[str | ArchivedTurn],
+    *,
+    index=None,
+    background: bool = True,
+    raise_on_error: bool = False,
+) -> bool:
+    """Store trimmed exchanges, with optional fail-fast writes for synchronous callers."""
+    if background and raise_on_error:
+        raise ValueError("raise_on_error requires a synchronous archive")
     items = [p for p in (pairs or [])
              if (p.text if isinstance(p, ArchivedTurn) else p or "").strip()]
     if not items:
@@ -57,6 +65,8 @@ def archive(pairs: list[str | ArchivedTurn], *, index=None, background: bool = T
     try:
         target = _index(index)
     except Exception:
+        if raise_on_error:
+            raise
         return False  # this runs on the turn's own thread, so it may not raise either
     if not getattr(target, "available", True):
         return False  # the optional stack failed to start; that was reported once
@@ -69,7 +79,8 @@ def archive(pairs: list[str | ArchivedTurn], *, index=None, background: bool = T
                 else:
                     target.record_chat(item)
             except Exception:
-                pass
+                if raise_on_error:
+                    raise
 
     if background:
         threading.Thread(target=write, name="chat-archive", daemon=True).start()
