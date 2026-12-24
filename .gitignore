@@ -13,7 +13,11 @@ ciel_data/
 ciel_workspace/
 ciel_output/
 agent_output/
+# Local 3D models and VTuber work
 /Model/
+/vtuber_Ciel/
+/scripts/avatar_*.py
+/scripts/video_reference_frames.py
 
 # Secrets & runtime state — untracked July 9, 2026 (were committed before the ignore
 # rules existed; secrets in them must be considered exposed and rotated). Never re-add.
