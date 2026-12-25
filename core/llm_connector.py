@@ -57,6 +57,9 @@ from agent_system.config import (
     ACTIVE_SUBJECT_MAX_IDLE_TURNS, ACTIVE_SUBJECT_MAX_ENTITIES,
     SESSION_COMPACT_ENABLED, SESSION_COMPACT_REFRESH_TURNS, SESSION_COMPACT_MAX_CHARS,
 )
+# Resolved per write, not imported as a constant: a test that redirects
+# CIEL_LOG_DIR after this module is loaded must still write to its own log.
+from agent_system.log_paths import thoughts_log_path
 from core.cost import estimate_cost
 
 load_dotenv()
@@ -595,7 +598,7 @@ class CielCore:
                     self.llm_cost_usd[actor] = round(
                         self.llm_cost_usd.get(actor, 0.0) + estimate_cost(model_m.group(1), inp, out), 6
                     )
-        log_file = self.base_dir / "ciel_data" / "logs" / "thoughts.log"
+        log_file = thoughts_log_path()
         log_file.parent.mkdir(parents=True, exist_ok=True)
         import datetime
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")

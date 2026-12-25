@@ -328,3 +328,17 @@ else:
     RETRY_MAX_ATTEMPTS = GEMINI_RETRY_MAX_ATTEMPTS
     RETRY_INITIAL_WAIT = GEMINI_RETRY_INITIAL_WAIT
     RETRY_MAX_WAIT = GEMINI_RETRY_MAX_WAIT
+
+# --- Audit log location (CIEL_LOG_DIR) ---
+# One home for the chronological audit log, so no reader or writer builds
+# ciel_data/logs/thoughts.log by hand. Unset keeps the historical default. Test
+# runners point it at a temporary directory, which keeps a test run from appending
+# to the real audit log.
+# agent_system.log_paths owns the resolution rules and reads CIEL_LOG_DIR at call
+# time. These two constants are kept for backward compatibility only: they are a
+# snapshot taken when this module is imported. A writer that must follow a later
+# CIEL_LOG_DIR change calls log_paths.thoughts_log_path() per use instead.
+from agent_system.log_paths import log_dir as _resolve_log_dir  # noqa: E402
+
+LOG_DIR = _resolve_log_dir()
+THOUGHTS_LOG_PATH = LOG_DIR / "thoughts.log"

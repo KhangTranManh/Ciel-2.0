@@ -18,6 +18,12 @@ from colorama import init, Fore, Style
 # Allow imports from project root
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from backtest._log_isolation import _isolate_logs
+
+# No isolation call at import time: pytest collection must be side-effect free
+# (backtest/conftest.py isolates a pytest session). A standalone run isolates in main().
+from agent_system.log_paths import thoughts_log_path
+
 init(autoreset=True)
 
 
@@ -39,6 +45,7 @@ def result(passed: bool, detail: str):
 
 
 def main():
+    _isolate_logs()
     header("RAG HYBRID MEMORY — AMNESIA TEST")
 
     # ─── Initialize CielCore ───
@@ -176,7 +183,7 @@ def main():
 
     # ─── Step 4: Verify thoughts.log ───
     step(4, "Checking thoughts.log for RAG activity...")
-    thoughts_file = Path(__file__).resolve().parent.parent / "ciel_data" / "logs" / "thoughts.log"
+    thoughts_file = thoughts_log_path()
     if thoughts_file.exists():
         log_content = thoughts_file.read_text(encoding="utf-8", errors="ignore")
         has_archived = "[RAG]" in log_content and "[ARCHIVED]" in log_content

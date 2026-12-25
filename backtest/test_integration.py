@@ -35,6 +35,11 @@ if sys.platform == "win32":
 # Add parent to path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from backtest._log_isolation import _isolate_logs
+
+# No isolation call at import time: pytest collection must be side-effect free
+# (backtest/conftest.py isolates a pytest session). A standalone run isolates in main().
+from agent_system.log_paths import thoughts_log_path
 from colorama import Fore, Style, init as colorama_init
 colorama_init()
 
@@ -154,7 +159,7 @@ def is_useful_agent_response(text: str, min_len: int = 30) -> bool:
 def _was_self_correction_attempted() -> bool:
     """Check recent thoughts.log for an EVALUATE_RESULT where satisfied was false."""
     try:
-        log_path = Path("ciel_data/logs/thoughts.log")
+        log_path = thoughts_log_path()
         if not log_path.exists():
             return False
         # Read last ~50 lines
@@ -317,6 +322,7 @@ def run_test(core, test_name: str, user_input: str, ilog: InteractionLog,
 # MAIN
 # ==========================================================
 def main():
+    _isolate_logs()
     header("CIEL FULL INTEGRATION TEST")
     print(Fore.WHITE + "  Testing: Brain routing → Tool execution → Worker formatting" + Style.RESET_ALL)
     print(Fore.WHITE + "  All project tools: workspace, memory, OS, trading, code gen" + Style.RESET_ALL)
@@ -933,7 +939,7 @@ def main():
 
     # Improved: print recent self-correction decisions from thoughts.log
     try:
-        thoughts = Path("ciel_data/logs/thoughts.log")
+        thoughts = thoughts_log_path()
         if thoughts.exists():
             recent = thoughts.read_text(encoding="utf-8", errors="ignore").strip().splitlines()[-30:]
             decisions = [line for line in recent if "EVALUATE_RESULT" in line or "satisfied" in line or "SELF_CORRECTION" in line]
