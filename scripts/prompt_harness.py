@@ -42,6 +42,7 @@ from scripts.harness.prompt_value import (
     build_candidate,
     read_prompt_value,
 )
+from agent_system import config
 from scripts.harness.sanitizer import sanitize_text
 
 
@@ -55,7 +56,7 @@ if sys.platform == "win32":
         pass
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_LOG = ROOT / "ciel_data" / "logs" / "thoughts.log"
+DEFAULT_LOG = config.THOUGHTS_LOG_PATH
 DEFAULT_POLICY = ROOT / "scripts" / "harness_policy.json"
 DEFAULT_STATE = Path(tempfile.gettempdir()) / "ciel_prompt_harness"
 DEFAULT_OUT = DEFAULT_STATE

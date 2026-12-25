@@ -22,9 +22,10 @@ import json
 from pathlib import Path
 
 from autonomous_pipeline.data_pipeline import load_state, save_state
+from agent_system import config
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-LOG_PATH = BASE_DIR / "ciel_data" / "logs" / "thoughts.log"
+LOG_PATH = config.THOUGHTS_LOG_PATH
 SEPARATOR = "-" * 60
 
 

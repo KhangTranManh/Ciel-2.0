@@ -35,6 +35,11 @@ if sys.platform == "win32":
 # Add parent to path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from backtest._log_isolation import _isolate_logs
+
+_isolate_logs()
+
+from agent_system import config
 from colorama import Fore, Style, init as colorama_init
 colorama_init()
 
@@ -154,7 +159,7 @@ def is_useful_agent_response(text: str, min_len: int = 30) -> bool:
 def _was_self_correction_attempted() -> bool:
     """Check recent thoughts.log for an EVALUATE_RESULT where satisfied was false."""
     try:
-        log_path = Path("ciel_data/logs/thoughts.log")
+        log_path = config.THOUGHTS_LOG_PATH
         if not log_path.exists():
             return False
         # Read last ~50 lines
@@ -933,7 +938,7 @@ def main():
 
     # Improved: print recent self-correction decisions from thoughts.log
     try:
-        thoughts = Path("ciel_data/logs/thoughts.log")
+        thoughts = config.THOUGHTS_LOG_PATH
         if thoughts.exists():
             recent = thoughts.read_text(encoding="utf-8", errors="ignore").strip().splitlines()[-30:]
             decisions = [line for line in recent if "EVALUATE_RESULT" in line or "satisfied" in line or "SELF_CORRECTION" in line]

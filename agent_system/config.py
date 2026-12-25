@@ -328,3 +328,16 @@ else:
     RETRY_MAX_ATTEMPTS = GEMINI_RETRY_MAX_ATTEMPTS
     RETRY_INITIAL_WAIT = GEMINI_RETRY_INITIAL_WAIT
     RETRY_MAX_WAIT = GEMINI_RETRY_MAX_WAIT
+
+# --- Audit log location (CIEL_LOG_DIR) ---
+# One home for the chronological audit log, so no reader or writer builds
+# ciel_data/logs/thoughts.log by hand. Unset keeps the historical default. Test
+# runners point it at a temporary directory, which keeps a test run from appending
+# to the real audit log. Resolved once here at import time: backtest/run_all.py sets
+# the variable in each child process before it starts, so nothing re-reads it later.
+_raw_log_dir = os.getenv("CIEL_LOG_DIR", "").strip()
+# A relative value is anchored to the project root, not the caller's working
+# directory: Ciel is started from several places (CLI, Docker, cron).
+_log_dir = Path(_raw_log_dir or "ciel_data/logs").expanduser()
+LOG_DIR = _log_dir if _log_dir.is_absolute() else Path(__file__).resolve().parent.parent / _log_dir
+THOUGHTS_LOG_PATH = LOG_DIR / "thoughts.log"

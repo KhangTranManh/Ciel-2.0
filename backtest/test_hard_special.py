@@ -32,12 +32,17 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtest._log_isolation import _isolate_logs
+
+_isolate_logs()
+
 from core.agent_loop import AgentLoop
+from agent_system import config
 from skills.internal.system_ops import WORKSPACE_DIR, AGENT_OUTPUT_DIR
 from colorama import init, Fore, Style
 init(autoreset=True)
 
-THOUGHTS_LOG = ROOT / "ciel_data" / "logs" / "thoughts.log"
+THOUGHTS_LOG = config.THOUGHTS_LOG_PATH
 
 
 # ==========================================================

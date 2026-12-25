@@ -29,6 +29,10 @@ if sys.platform == "win32":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from backtest._log_isolation import _isolate_logs
+
+_isolate_logs()
+
 _passed, _failed = 0, []
 
 

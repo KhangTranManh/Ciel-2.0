@@ -18,6 +18,10 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
+from backtest._log_isolation import _isolate_logs
+
+_isolate_logs()
+
 from core.harness.models import Lane, RunPolicy, RunState
 from core.harness.store import RunStore
 from core.harness.classifier import classify, fast_preflight

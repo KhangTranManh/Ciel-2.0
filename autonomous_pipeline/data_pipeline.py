@@ -16,6 +16,8 @@ sys.path.insert(0, str(BASE_DIR))
 # Load environment variables
 load_dotenv(BASE_DIR / ".env")
 
+from agent_system import config
+
 try:
     from PIL import Image, ImageDraw, ImageFont
     PILLOW_AVAILABLE = True
@@ -164,7 +166,7 @@ def save_state(state):
 
 def get_new_log_entries(last_seek):
     """Read only the newly appended content from thoughts.log since the last run."""
-    log_path = BASE_DIR / "ciel_data" / "logs" / "thoughts.log"
+    log_path = config.THOUGHTS_LOG_PATH
     if not log_path.exists():
         print("[-] thoughts.log does not exist yet.")
         return "", last_seek
