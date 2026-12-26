@@ -349,7 +349,14 @@ Focused suites may run directly. Planner behavior belongs in
 `backtest/test_native_calendar.py`; email rendering, send confirmation, and dedupe belong in
 `backtest/test_outbound.py`; API token checks belong in `backtest/test_api_auth.py`
 (FastAPI `TestClient` without entering its context, so Ciel never starts); pure
-safeguards belong in the closest maintained unit suite. Do not add permanent
+safeguards belong in the closest maintained unit suite. Adversarial
+decision-boundary cases (scripted hostile Brain/Worker decisions, untrusted
+instructions arriving through email, web and tool output, confirmation skip,
+unattended attempts, path/shell policy and canary disclosure) belong in
+`backtest/test_adversarial.py`; it must keep its own isolation (temp state,
+scrubbed environment, audit tripwire) and never read the real audit log, and its
+offline result covers scripted model behaviour only. Its live tier is opt-in and
+loopback-only; see `docs/adversarial_suite.md`. Do not add permanent
 `_smoke_*.py` files for one deployment event.
 
 Live tests:
